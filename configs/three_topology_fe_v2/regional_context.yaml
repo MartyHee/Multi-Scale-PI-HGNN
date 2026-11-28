@@ -1,0 +1,74 @@
+# 2026-11-29 regional-context development batch.
+# Prepared for 12 independent T3 tasks (4 variants x 3 seeds). NOT executed by cc.
+# Training anchors are the frozen formal policy (200 epochs, patience 15,
+# batch 4, lr 1e-3, physics 0); only the model family is new.
+status: prepared_not_executed
+formal_training_authorized: false
+data:
+  package_root: null
+  processed_root: null
+  dtype: float32
+  verify_hash: true
+training:
+  seeds: [20261117, 20261118, 20261119]
+  batch_size: 4
+  epochs: 200
+  lr: 0.001
+  weight_decay: 0.0
+  early_stopping_patience: 15
+  min_delta: 0.0
+  grad_clip: 5.0
+  selection_metric: three_slice_graph_equal_task_equal_component_equal_normalized_mse
+  physics_loss_weight: 0.0
+  max_train_batches_per_epoch: null
+  val_batch_size: 4
+  diagnostic: false
+  device: cpu
+  predictions_format: npz
+  init_policy: run_seed
+models:
+  # Direct control: HGT-global mesh path unchanged; same global also gated into beam.
+  hgt_global_beam:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    global_mode: mesh_global
+    global_fusion: gated_residual
+  # V1: one type-balanced global pool + load/design summary descriptor.
+  hgt_ctx_pool:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    variant: global_pool
+    num_regions: 8
+  # V2: K input-defined regions, one uniform context per graph.
+  hgt_ctx_region:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    variant: region_uniform
+    num_regions: 8
+  # V3: same region tokens, per-entity query readout.
+  hgt_ctx_entity:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    variant: region_entity
+    num_regions: 8
+ml: {}

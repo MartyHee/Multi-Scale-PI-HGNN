@@ -1,0 +1,336 @@
+{
+  "schema": "qt-fe-v2-batch-manifest-v1",
+  "batch_id": "fv2_ctxdev12_20261129_01",
+  "train_config": "configs/three_topology_fe_v2/regional_context.yaml",
+  "train_config_sha256": "98ab3f0409f68c2370a75922a21cde116e3661ab677527814a3377fd8493775c",
+  "training_effective": {
+    "epochs": 200,
+    "batch_size": 4,
+    "val_batch_size": 4,
+    "lr": 0.001,
+    "weight_decay": 0.0,
+    "early_stopping_patience": 15,
+    "min_delta": 0.0,
+    "grad_clip": 5.0,
+    "max_train_batches_per_epoch": null,
+    "selection_metric": "three_slice_graph_equal_task_equal_component_equal_normalized_mse",
+    "physics_loss_weight": 0.0
+  },
+  "allow_truncation": false,
+  "formal_training_authorized": false,
+  "input_identity": {
+    "samples_jsonl_sha256": "966d04722ed6e760b1e842b45f5cbddb490c2cad1d006da7b0ea86089e410d39",
+    "dataset_manifest_sha256": "0612fa1847d11d190d99d638f7c44bb2d4ecdc554c4c3074fc162b208b3851a8",
+    "feature_schema_sha256": "97dd2c589b046bd1c7e148bcd38fcf923f0be5d2c68c0d04887f82a90787cda3",
+    "protocol_sha256": "67402e6f87349292ba35bfcdac601900cca3a82351bf292a36d67385d7e012de",
+    "role_ledger_sha256": "a2dc677137b26bcf6a07b9bbb26e27a6605cd40f868d3cc72d07307a4e1a2331",
+    "split_manifest_sha256": "6bc8a2ffed05b0100061afb7275eba0963879b17093b0b5485dd85a029106407",
+    "stats_sha256": {
+      "topology1": "7222cf2783b16e48b3c7ec62f0ebf7db2f7d8b5ab975f62903a38c50a8f60087",
+      "topology2": "089cb444aca53968871baad4facd139b8bc4ce97f983479c295d38a170996161",
+      "topology3": "26972a089622458d6dd55ce7e5d0c4bb3a6a9faa0881251cc3b7c47a329404f0"
+    },
+    "read_path": "shared_v1",
+    "design_cache_sha256": {
+      "topology1": "164375f07bf02a0eb50be59704926f3e3a17cf22c10e75c897c41bced24a8359",
+      "topology2": "8aef61998776204017f5433a64a7ea5ed083549b0df6fa20c79be78b94deb605",
+      "topology3": "89db449c26921d2d3449209546373a53683057acbc6b0e0a021b0ee64f4a0f97"
+    },
+    "design_cache_meta_sha256": {
+      "topology1": "984689ff5d6419ed192d873a055abff9d6d892434cf6e728403c6a19f255a2c7",
+      "topology2": "c5e8931cffa8042ecca6df02fe5f4005baa6b6e2cc1113e4521af0290c9adaa0",
+      "topology3": "cdcb20d256844a71d659ce77e4e307cd098cfe7303ce68ee220cd0b712bb8573"
+    },
+    "shared_geometry_sha256": {
+      "topology1": "41a2c616537479945c2fab7d0898d5f317647fc2ed697f93ec07a221a49af5b6",
+      "topology2": "ee384927427e001161b6a085a27dc67e3a7b7b300ec2b5a09168391399028813",
+      "topology3": "8b612b41c29e99daadf21d27155f0d18152c1b14128345a73ef1587e89c11fda"
+    },
+    "field_loads_sha256": {
+      "topology1": "ffdb144fc1b3cfacb281e56edf0101427791c945d220cf64d3fd98c77e772f8a",
+      "topology2": "b5fe83ce5d6629bc475f5ce2ce0a6c010638c9da754589bc5086afaa36806b8f",
+      "topology3": "9dd7ad8c5dfecaa6d72a1f36170b20363c13de2c794410af49956dc82d67d382"
+    },
+    "role_counts": {
+      "topology1": {
+        "A": {
+          "train": 1360,
+          "val": 280,
+          "test": 280,
+          "blocked": 1152
+        },
+        "B": {
+          "train": 1360,
+          "val": 340,
+          "test": 476,
+          "blocked": 896
+        },
+        "C": {
+          "train": 1360,
+          "val": 70,
+          "test": 98,
+          "blocked": 1544
+        }
+      },
+      "topology2": {
+        "A": {
+          "train": 1360,
+          "val": 280,
+          "test": 280,
+          "blocked": 1152
+        },
+        "B": {
+          "train": 1360,
+          "val": 340,
+          "test": 476,
+          "blocked": 896
+        },
+        "C": {
+          "train": 1360,
+          "val": 70,
+          "test": 98,
+          "blocked": 1544
+        }
+      },
+      "topology3": {
+        "A": {
+          "train": 1360,
+          "val": 280,
+          "test": 280,
+          "blocked": 1152
+        },
+        "B": {
+          "train": 1360,
+          "val": 340,
+          "test": 476,
+          "blocked": 896
+        },
+        "C": {
+          "train": 1360,
+          "val": 70,
+          "test": 98,
+          "blocked": 1544
+        }
+      }
+    },
+    "input_dims": {
+      "mesh_node": 15,
+      "beam_element": 18,
+      "plate_element": 9,
+      "mlp_force_input": 33,
+      "ml_table_beam_input": 33
+    }
+  },
+  "code_sha256": "575c7a583c905a2e8fc3e82ff0a81022c3f04b2ea431a6127db68675644a425f",
+  "git_commit": "58eb01804fddbf9b28995fc0264bc6029e067374",
+  "source_jobs": [
+    "remote_jobs/three_topology_fe_v2/ctxdev12_beam_s17.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_beam_s18.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_beam_s19.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_entity_s17.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_entity_s18.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_entity_s19.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_pool_s17.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_pool_s18.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_pool_s19.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_region_s17.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_region_s18.yaml",
+    "remote_jobs/three_topology_fe_v2/ctxdev12_region_s19.yaml"
+  ],
+  "n_tasks": 12,
+  "tasks": [
+    {
+      "worker": "ctxdev12_beam_s17",
+      "topology": "topology3",
+      "run": "hgt_global_beam_seed20261117",
+      "model": "hgt_global_beam",
+      "seed": "20261117",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_beam_s17",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_beam_s17.yaml",
+      "job_file_sha256": "cbc8d146302943cf51523835b6d3bb204abd02569dd6af09e0e910b1230d37b0",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "9801a78d71a009a1a2e855711d2b06e593b6f20c51dfc139ca76877726d1e97b"
+    },
+    {
+      "worker": "ctxdev12_beam_s18",
+      "topology": "topology3",
+      "run": "hgt_global_beam_seed20261118",
+      "model": "hgt_global_beam",
+      "seed": "20261118",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_beam_s18",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_beam_s18.yaml",
+      "job_file_sha256": "4b91327e25aca5be21beae6de29c7c494cc2683ab5be5303bf050a51bfd3d27e",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "9792e0fec625552dc66dc39b6d17235f1b467b892e1f64728855c32f8ee6cf9b"
+    },
+    {
+      "worker": "ctxdev12_beam_s19",
+      "topology": "topology3",
+      "run": "hgt_global_beam_seed20261119",
+      "model": "hgt_global_beam",
+      "seed": "20261119",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_beam_s19",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_beam_s19.yaml",
+      "job_file_sha256": "1178c7d51c667a97a497eb5f42d4826c363d8862be3cfff03c089ca3d29f8b30",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "da7df4b4bbe9865161f02b5127740892f30120f1e0ffbf829a43202964769175"
+    },
+    {
+      "worker": "ctxdev12_pool_s17",
+      "topology": "topology3",
+      "run": "hgt_ctx_pool_seed20261117",
+      "model": "hgt_ctx_pool",
+      "seed": "20261117",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_pool_s17",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_pool_s17.yaml",
+      "job_file_sha256": "34fb2546f846c541233bbfdd29f90330fd5c005a18085fbb1d63b99cee1bbafb",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "c9df481222d28c80e448a5cfb7393d84bdc124c0bcd6bdd1c737e2ebe858013f"
+    },
+    {
+      "worker": "ctxdev12_pool_s18",
+      "topology": "topology3",
+      "run": "hgt_ctx_pool_seed20261118",
+      "model": "hgt_ctx_pool",
+      "seed": "20261118",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_pool_s18",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_pool_s18.yaml",
+      "job_file_sha256": "6506132e62db9cfe3a186c2cb3b0a3dd851a8d5a4db5eafe9546f9048ed53d64",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "5dad676adb5155999b76f530cf507e92212932909e962c761d30282ac5bd05a8"
+    },
+    {
+      "worker": "ctxdev12_pool_s19",
+      "topology": "topology3",
+      "run": "hgt_ctx_pool_seed20261119",
+      "model": "hgt_ctx_pool",
+      "seed": "20261119",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_pool_s19",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_pool_s19.yaml",
+      "job_file_sha256": "d3975e274e880d9f16d197386b9b5a03dfae0ef670288ef022b7826bbe170ec0",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "17b7598bfdb8189a2e3de2e3e0709534aa095afb0b7b77fab42a57e198dcc759"
+    },
+    {
+      "worker": "ctxdev12_region_s17",
+      "topology": "topology3",
+      "run": "hgt_ctx_region_seed20261117",
+      "model": "hgt_ctx_region",
+      "seed": "20261117",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_region_s17",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_region_s17.yaml",
+      "job_file_sha256": "5a98e454a87698d0ce6a113b9659be0fe8c1cb398164638a1fc51a23c731f894",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "6474bf5efc31b46a6018a83063273ba79772782b5d75648b7144705b12009195"
+    },
+    {
+      "worker": "ctxdev12_region_s18",
+      "topology": "topology3",
+      "run": "hgt_ctx_region_seed20261118",
+      "model": "hgt_ctx_region",
+      "seed": "20261118",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_region_s18",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_region_s18.yaml",
+      "job_file_sha256": "f12a2c02aec2cb9baa1dea0f809b5ed1ece3a9d3798dcdcac0a55305a24e055c",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "5644cc5c0fc228e39a7186f184d60cb22b50773bd91f46fd966d400513ade7c9"
+    },
+    {
+      "worker": "ctxdev12_region_s19",
+      "topology": "topology3",
+      "run": "hgt_ctx_region_seed20261119",
+      "model": "hgt_ctx_region",
+      "seed": "20261119",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_region_s19",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_region_s19.yaml",
+      "job_file_sha256": "8abf9bf4be5cf369ee2f4a0cd49f35d2f20bc57e5da527c65be4eb8a6629637c",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "c84597f233a26b942289bdc7bbbd17207c550b75ec509fc0acfdc262c11311c8"
+    },
+    {
+      "worker": "ctxdev12_entity_s17",
+      "topology": "topology3",
+      "run": "hgt_ctx_entity_seed20261117",
+      "model": "hgt_ctx_entity",
+      "seed": "20261117",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_entity_s17",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_entity_s17.yaml",
+      "job_file_sha256": "ac998cd12baaee4ff997758bd303429c69dde98bab8bc02c3941bfd541bb99a9",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "864b0042ce73b6aad7ac99cc1349a5e3d25b033b5f7204d40257e92f85d5d1b5"
+    },
+    {
+      "worker": "ctxdev12_entity_s18",
+      "topology": "topology3",
+      "run": "hgt_ctx_entity_seed20261118",
+      "model": "hgt_ctx_entity",
+      "seed": "20261118",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_entity_s18",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_entity_s18.yaml",
+      "job_file_sha256": "104aff2ba790d312b0e1785766d5561879591070f982fae9fde1b5c0012bf1a5",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "485d49b95d8c3b7692e9f4b08d9cad7c381b704bec36e301348b2eb6ff4fe1c4"
+    },
+    {
+      "worker": "ctxdev12_entity_s19",
+      "topology": "topology3",
+      "run": "hgt_ctx_entity_seed20261119",
+      "model": "hgt_ctx_entity",
+      "seed": "20261119",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "ctxdev12_entity_s19",
+      "job_file": "remote_jobs/three_topology_fe_v2/ctxdev12_entity_s19.yaml",
+      "job_file_sha256": "595e165ed366903c31c39792c35db2210fc6db02ad539accc895dd34055da135",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "d7cd26c1fc3e60bb068825669f8b323200438a5f5df4c06b5a0f1aff2042009b"
+    }
+  ],
+  "created_at": "2026-11-28T17:16:21Z"
+}

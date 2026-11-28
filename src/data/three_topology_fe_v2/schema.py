@@ -61,7 +61,10 @@ def model_cfg_with_dims(model_name: str, model_cfg: Dict[str, Any],
 # Models whose shared backbone is initialised from the run seed.  HGT and
 # HGT-global additionally share the same tensors for a given seed; the global
 # module uses a separately derived stream (see hgt_global.py).
-INIT_FROM_RUN_SEED = {"hgt", "hgt_global", "hgt_capmatch", "hgt_global_off"}
+INIT_FROM_RUN_SEED = {
+    "hgt", "hgt_global", "hgt_capmatch", "hgt_global_off",
+    "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
+}
 
 
 def task_model_cfg(model_name: str, cfg: Dict[str, Any], topology: str,

@@ -16,6 +16,8 @@ GRADIENT_MODELS = {
     "hgt_global_off", "hgt_capmatch", "fullfield_mlp", "fullfield_query_mlp",
     "meshgraphnet", "transolver", "linearno",
     "meshgraphnet_explore", "transolver_plus_explore", "linearno_explore",
+    # 2026-11-29 regional-context development variants
+    "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
 }
 NON_GRADIENT_MODELS = {"ridge", "hist_gb"}
 
@@ -33,6 +35,12 @@ def build_gradient_model(name: str, cfg: Dict[str, Any]):
         cfg = dict(cfg)
         cfg["global_mode"] = "off"
         return HGTGlobalBaseline(**cfg)
+    if name == "hgt_global_beam":
+        from src.models.baselines.hgt_global_beam import HGTGlobalBeamBaseline
+        return HGTGlobalBeamBaseline(**cfg)
+    if name in ("hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity"):
+        from src.models.baselines.hgt_regional import HGTRegionalBaseline
+        return HGTRegionalBaseline(**cfg)
     if name in ("hgt", "hgt_capmatch"):
         from src.models.baselines.hgt_baseline import HGTBaseline
         return HGTBaseline(**cfg)

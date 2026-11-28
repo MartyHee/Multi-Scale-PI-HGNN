@@ -1,0 +1,14 @@
+# Prepared 2026-11-29; T3 only, one independent task. NOT started by cc.
+# Max 6 concurrent GPUs for this batch; run 6 tasks first, then the remaining 6.
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh ctxdev12_entity_s19.yaml
+job_name: ctxdev12_entity_s19
+batch_id: fv2_ctxdev12_20261129_01
+mode: formal
+train_config: configs/three_topology_fe_v2/regional_context.yaml
+description: "hgt_ctx_entity topology3 seed 20261119"
+tasks:
+  - topology: topology3
+    model: hgt_ctx_entity
+    seeds: [20261119]
+    device: gpu
+    worker: ctxdev12_entity_s19

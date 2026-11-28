@@ -1,0 +1,442 @@
+"""Load/design-summary-conditioned regional context variants on HGT.
+
+Four-way controlled design requested on 2026-11-29:
+
+  * ``global_pool`` (V1): one type-balanced pool per graph, conditioned by the
+    load/design summary descriptor, broadcast to all entity types.
+  * ``region_uniform`` (V2): K input-defined structural regions; region tokens
+    are conditioned by the same summary descriptor; one mean context is
+    broadcast to all entities.
+  * ``region_entity`` (V3): same region tokens as V2, but every entity queries
+    the region tokens with its own hidden state.
+
+The direct-beam control is implemented separately in
+``hgt_global_beam.py`` and is not part of this class.
+
+Important boundary
+------------------
+Region membership uses **raw node coordinates only** (centred by the per-graph
+coordinate mean and divided by one scalar length = the largest bounding-box
+extent).  The summary descriptor uses encoded input features only.  No response,
+target statistic, validation/test label or response-derived clustering is used.
+
+The summary descriptor is a graph-level *load/design summary*, not a complete
+spatial field.  It is intentionally named ``q`` / summary descriptor, not
+"field".
+"""
+from __future__ import annotations
+
+import math
+from typing import Dict, List, Optional, Tuple
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch_geometric.utils import scatter
+
+from .hgt_baseline import HGTBaseline, EDGE_TYPES
+
+
+def derive_context_init_seed(seed: int) -> int:
+    """Stable seed stream for the regional context modules."""
+    value = (int(seed) * 1000003 + 193) % (2 ** 31 - 1)
+    return value if value else 1
+
+
+class RegionalContext(nn.Module):
+    """Regional/global context builder and gated-residual fusion.
+
+    V2 and V3 share token construction, value projection and fusion.  V3 only
+    adds query/key projections and replaces mean pooling with single-head
+    cross-attention.  V1 shares the summary/FiLM/fusion modules but has no
+    anchor, value or output projection.
+    """
+
+    VARIANTS = ("global_pool", "region_uniform", "region_entity")
+
+    def __init__(
+        self,
+        hidden_dim: int,
+        mesh_feat_dim: int,
+        beam_feat_dim: int,
+        plate_feat_dim: int,
+        variant: str = "region_entity",
+        num_regions: int = 8,
+    ):
+        super().__init__()
+        if variant not in self.VARIANTS:
+            raise ValueError(f"unknown variant {variant!r}; options {self.VARIANTS}")
+        if int(mesh_feat_dim) < 15:
+            raise ValueError("mesh_feat_dim must be at least 15 for load/support summary")
+        self.hidden_dim = int(hidden_dim)
+        self.variant = str(variant)
+        self.num_regions = int(num_regions)
+        if self.num_regions < 2:
+            raise ValueError("num_regions must be >= 2")
+        self.descriptor_dim = 12 + 6 + int(beam_feat_dim) + int(plate_feat_dim)
+
+        # Common modules are built first in a fixed order so V1/V2/V3 receive
+        # identical initialisation for the modules they share.
+        self.q_mlp = nn.Sequential(
+            nn.Linear(self.descriptor_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.film_gamma = nn.Linear(hidden_dim, hidden_dim)
+        self.film_beta = nn.Linear(hidden_dim, hidden_dim)
+        self.fuse_out = nn.Linear(hidden_dim, hidden_dim)
+        self.gate = nn.Linear(2 * hidden_dim, hidden_dim)
+        self.gate.bias.data.fill_(-2.0)
+
+        # V2/V3 shared token/value modules.
+        if self.variant != "global_pool":
+            self.anchor_mlp = nn.Sequential(
+                nn.Linear(3, hidden_dim),
+                nn.ReLU(),
+                nn.Linear(hidden_dim, hidden_dim),
+            )
+            self.value_proj = nn.Linear(hidden_dim, hidden_dim)
+            self.out_proj = nn.Linear(hidden_dim, hidden_dim)
+
+        # V3-only query/key; value/output/fusion remain shared with V2.
+        if self.variant == "region_entity":
+            self.query_proj = nn.Linear(hidden_dim, hidden_dim)
+            self.key_proj = nn.Linear(hidden_dim, hidden_dim)
+
+    # ------------------------------------------------------------------
+    # Input-only summary descriptor
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _mean(x: torch.Tensor, batch_vec: torch.Tensor, n_graphs: int) -> torch.Tensor:
+        return scatter(x, batch_vec, dim=0, dim_size=n_graphs, reduce="mean")
+
+    def summary_descriptor(self, batch) -> torch.Tensor:
+        """45-dim (v2) graph-level load/design summary; input features only."""
+        x_m = batch["mesh_node"].x
+        x_b = batch["beam_element"].x
+        x_p = batch["plate_element"].x
+        g_m = batch["mesh_node"].batch
+        g_b = batch["beam_element"].batch
+        g_p = batch["plate_element"].batch
+        B = int(batch["mesh_node"].ptr.numel()) - 1
+        load = x_m[:, 3:9]
+        support = x_m[:, 9:15]
+        desc = torch.cat([
+            self._mean(load, g_m, B),
+            self._mean(load.abs(), g_m, B),
+            self._mean(support, g_m, B),
+            self._mean(x_b, g_b, B),
+            self._mean(x_p, g_p, B),
+        ], dim=1)
+        if desc.shape[1] != self.descriptor_dim:
+            raise RuntimeError(
+                f"summary descriptor dim {desc.shape[1]} != {self.descriptor_dim}")
+        return self.q_mlp(desc)
+
+    # ------------------------------------------------------------------
+    # Deterministic input-only region construction
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _normalize_coords(c: torch.Tensor) -> torch.Tensor:
+        """Centre raw coordinates and divide by one scalar length scale.
+
+        ``scale`` is the largest bounding-box extent over x/y/z.  This avoids
+        per-axis z-score anisotropy and keeps one length unit for all axes.
+        """
+        centred = c - c.mean(dim=0, keepdim=True)
+        extent = centred.max(dim=0).values - centred.min(dim=0).values
+        scale = extent.max().clamp(min=1e-12)
+        return centred / scale
+
+    @staticmethod
+    def _fps_anchors(c: torch.Tensor, k: int) -> torch.Tensor:
+        """Deterministic farthest-point anchors; ties choose lowest node index."""
+        n = c.shape[0]
+        if n < k:
+            raise ValueError(f"cannot choose {k} anchors from {n} mesh nodes")
+        d0 = c.norm(dim=1)
+        first = torch.nonzero(d0 == d0.min(), as_tuple=False)[0, 0]
+        anchors = [c[first]]
+        for _ in range(1, k):
+            d = torch.cdist(c, torch.stack(anchors, dim=0), p=2)
+            min_d = d.min(dim=1).values
+            idx = torch.nonzero(min_d == min_d.max(), as_tuple=False)[0, 0]
+            anchors.append(c[idx])
+        return torch.stack(anchors, dim=0)
+
+    @staticmethod
+    def _nearest_one_hot(c: torch.Tensor, anchors: torch.Tensor) -> torch.Tensor:
+        """Nearest-anchor one-hot; ties choose lowest anchor index."""
+        d = torch.cdist(c, anchors, p=2)
+        min_d = d.min(dim=1).values
+        nearest = (d == min_d[:, None]).float().argmax(dim=1)
+        return F.one_hot(nearest, num_classes=anchors.shape[0]).to(dtype=c.dtype)
+
+    @staticmethod
+    def _member_assignment(
+        a_mesh: torch.Tensor,
+        edge_index: torch.Tensor,
+        src_start: int, src_end: int,
+        dst_start: int, dst_end: int,
+        n_dst: int,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Average mesh-node assignments over a member's endpoint nodes."""
+        mask = ((edge_index[0] >= src_start) & (edge_index[0] < src_end)
+                & (edge_index[1] >= dst_start) & (edge_index[1] < dst_end))
+        src = edge_index[0][mask] - src_start
+        dst = edge_index[1][mask] - dst_start
+        out = torch.zeros(n_dst, a_mesh.shape[1], dtype=a_mesh.dtype, device=a_mesh.device)
+        count = torch.zeros(n_dst, dtype=a_mesh.dtype, device=a_mesh.device)
+        if src.numel():
+            out.index_add_(0, dst, a_mesh[src])
+            count.index_add_(0, dst, torch.ones_like(dst, dtype=a_mesh.dtype))
+        # The denominator is a fractional membership weight (0.5 per beam
+        # endpoint, 0.25 per plate node), not an entity count.  Use the true
+        # positive denominator; zero rows stay zero and are masked.
+        valid = count > 0
+        denom = torch.where(valid, count, torch.ones_like(count))
+        out = out / denom.unsqueeze(1)
+        out = out * valid.unsqueeze(1)
+        return out, valid
+
+    def build_regions(self, batch) -> Optional[List[Dict[str, torch.Tensor]]]:
+        """Per-graph input-only region memberships; None for V1."""
+        if self.variant == "global_pool":
+            return None
+        if not hasattr(batch["mesh_node"], "raw_x"):
+            raise RuntimeError("regional variants require mesh_node.raw_x (raw coordinates)")
+        m_ptr = batch["mesh_node"].ptr
+        b_ptr = batch["beam_element"].ptr
+        p_ptr = batch["plate_element"].ptr
+        B = int(m_ptr.numel()) - 1
+        raw = batch["mesh_node"].raw_x[:, :3].to(
+            dtype=batch["mesh_node"].x.dtype, device=batch["mesh_node"].x.device)
+        ei_b = batch[("mesh_node", "belongs_to_beam", "beam_element")].edge_index
+        ei_p = batch[("mesh_node", "belongs_to_plate", "plate_element")].edge_index
+        regions: List[Dict[str, torch.Tensor]] = []
+        for b in range(B):
+            m0, m1 = int(m_ptr[b]), int(m_ptr[b + 1])
+            b0, b1 = int(b_ptr[b]), int(b_ptr[b + 1])
+            p0, p1 = int(p_ptr[b]), int(p_ptr[b + 1])
+            c = self._normalize_coords(raw[m0:m1])
+            anchors = self._fps_anchors(c, self.num_regions)
+            a_m = self._nearest_one_hot(c, anchors)
+            a_b, valid_b = self._member_assignment(
+                a_m, ei_b, m0, m1, b0, b1, b1 - b0)
+            a_p, valid_p = self._member_assignment(
+                a_m, ei_p, m0, m1, p0, p1, p1 - p0)
+            regions.append({
+                "anchors": anchors,
+                "A_m": a_m,
+                "A_b": a_b,
+                "A_p": a_p,
+                "valid_b": valid_b,
+                "valid_p": valid_p,
+            })
+        return regions
+
+    # ------------------------------------------------------------------
+    # Region tokens and conditioning
+    # ------------------------------------------------------------------
+    @staticmethod
+    def combine_region_tokens(
+        h_m: torch.Tensor, h_b: torch.Tensor, h_p: torch.Tensor,
+        region: Dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        """Type-balanced region tokens; empty type-regions are masked out."""
+        k = region["A_m"].shape[1]
+        tokens = []
+        masks = []
+        for h, key in ((h_m, "A_m"), (h_b, "A_b"), (h_p, "A_p")):
+            a = region[key]
+            count = a.sum(dim=0)
+            token = a.transpose(0, 1) @ h
+            # count is a fractional membership weight, not an entity count.
+            # Divide by the true positive weight; a zero region stays zero.
+            valid = count > 0
+            denom = torch.where(valid, count, torch.ones_like(count))
+            token = token / denom.unsqueeze(1)
+            token = token * valid.unsqueeze(1)
+            tokens.append(token)
+            masks.append(valid.unsqueeze(1))
+        mask = torch.cat(masks, dim=1).to(dtype=h_m.dtype)  # K x 3
+        stacked = torch.stack(tokens, dim=1)                # K x 3 x H
+        return (stacked * mask.unsqueeze(2)).sum(dim=1) / mask.sum(dim=1, keepdim=True).clamp(min=1.0)
+
+    def _film(self, r: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+        gamma = 1.0 + torch.tanh(self.film_gamma(q))
+        beta = self.film_beta(q)
+        return gamma * r + beta
+
+    def _type_mean(self, h: torch.Tensor, batch_vec: torch.Tensor,
+                   n_graphs: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Per-graph type mean with a presence mask (empty type is not NaN)."""
+        count = scatter(torch.ones(batch_vec.numel(), dtype=h.dtype, device=h.device),
+                        batch_vec, dim=0, dim_size=n_graphs, reduce="sum")
+        total = scatter(h, batch_vec, dim=0, dim_size=n_graphs, reduce="sum")
+        valid = count > 0
+        denom = torch.where(valid, count, torch.ones_like(count))
+        mean = total / denom.unsqueeze(1)
+        mean = mean * valid.unsqueeze(1)
+        return mean, valid
+
+    def _uniform_context(
+        self, q: torch.Tensor, regions: List[Dict[str, torch.Tensor]],
+        h_m: torch.Tensor, h_b: torch.Tensor, h_p: torch.Tensor,
+        m_ptr: torch.Tensor, b_ptr: torch.Tensor, p_ptr: torch.Tensor,
+    ) -> torch.Tensor:
+        out = []
+        for b, region in enumerate(regions):
+            r = self.combine_region_tokens(
+                h_m[int(m_ptr[b]):int(m_ptr[b + 1])],
+                h_b[int(b_ptr[b]):int(b_ptr[b + 1])],
+                h_p[int(p_ptr[b]):int(p_ptr[b + 1])],
+                region,
+            )
+            qk = q[b:b + 1] + self.anchor_mlp(region["anchors"])
+            rp = self._film(r, qk)
+            v = self.value_proj(rp)
+            out.append(self.out_proj(v.mean(dim=0)))
+        return torch.stack(out, dim=0)
+
+    def _entity_context(
+        self, q: torch.Tensor, regions: List[Dict[str, torch.Tensor]],
+        h_m: torch.Tensor, h_b: torch.Tensor, h_p: torch.Tensor,
+        m_ptr: torch.Tensor, b_ptr: torch.Tensor, p_ptr: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        outs = {k: [] for k in ("m", "b", "p")}
+        scale = math.sqrt(self.hidden_dim)
+        for b, region in enumerate(regions):
+            r = self.combine_region_tokens(
+                h_m[int(m_ptr[b]):int(m_ptr[b + 1])],
+                h_b[int(b_ptr[b]):int(b_ptr[b + 1])],
+                h_p[int(p_ptr[b]):int(p_ptr[b + 1])],
+                region,
+            )
+            qk = q[b:b + 1] + self.anchor_mlp(region["anchors"])
+            rp = self._film(r, qk)
+            k = self.key_proj(rp)
+            v = self.value_proj(rp)
+            for key, h, ptr in (("m", h_m, m_ptr), ("b", h_b, b_ptr),
+                                ("p", h_p, p_ptr)):
+                hb = h[int(ptr[b]):int(ptr[b + 1])]
+                qq = self.query_proj(hb)
+                scores = (qq @ k.transpose(0, 1)) / scale
+                attn = F.softmax(scores, dim=1)
+                outs[key].append(self.out_proj(attn @ v))
+        return (torch.cat(outs["m"], dim=0),
+                torch.cat(outs["b"], dim=0),
+                torch.cat(outs["p"], dim=0))
+
+    def forward_step(
+        self, x_dict: Dict[str, torch.Tensor], batch, q: torch.Tensor,
+        regions: Optional[List[Dict[str, torch.Tensor]]],
+    ) -> Dict[str, torch.Tensor]:
+        h_m = x_dict["mesh_node"]
+        h_b = x_dict["beam_element"]
+        h_p = x_dict["plate_element"]
+        m_ptr = batch["mesh_node"].ptr
+        b_ptr = batch["beam_element"].ptr
+        p_ptr = batch["plate_element"].ptr
+        B = int(m_ptr.numel()) - 1
+
+        if self.variant == "global_pool":
+            means = []
+            masks = []
+            for h, key in ((h_m, "mesh_node"), (h_b, "beam_element"),
+                           (h_p, "plate_element")):
+                m, valid = self._type_mean(h, batch[key].batch, B)
+                means.append(m)
+                masks.append(valid)
+            mask = torch.stack(masks, dim=1).to(dtype=h_m.dtype)  # B x 3
+            r = (torch.stack(means, dim=1) * mask.unsqueeze(2)).sum(dim=1)
+            r = r / mask.sum(dim=1, keepdim=True).clamp(min=1.0)
+            c = self._film(r, q)  # B x H
+            return {
+                "mesh_node": self._fuse(h_m, c[batch["mesh_node"].batch]),
+                "beam_element": self._fuse(h_b, c[batch["beam_element"].batch]),
+                "plate_element": self._fuse(h_p, c[batch["plate_element"].batch]),
+            }
+
+        if regions is None:
+            raise RuntimeError("regional variant requires regions")
+        if self.variant == "region_uniform":
+            c = self._uniform_context(q, regions, h_m, h_b, h_p, m_ptr, b_ptr, p_ptr)
+            return {
+                "mesh_node": self._fuse(h_m, c[batch["mesh_node"].batch]),
+                "beam_element": self._fuse(h_b, c[batch["beam_element"].batch]),
+                "plate_element": self._fuse(h_p, c[batch["plate_element"].batch]),
+            }
+
+        c_m, c_b, c_p = self._entity_context(q, regions, h_m, h_b, h_p,
+                                             m_ptr, b_ptr, p_ptr)
+        return {
+            "mesh_node": self._fuse(h_m, c_m),
+            "beam_element": self._fuse(h_b, c_b),
+            "plate_element": self._fuse(h_p, c_p),
+        }
+
+    def _fuse(self, h: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
+        gate = torch.sigmoid(self.gate(torch.cat([h, c], dim=-1)))
+        return h + gate * self.fuse_out(c)
+
+
+class HGTRegionalBaseline(HGTBaseline):
+    """HGT backbone + input-only regional/global context variants."""
+
+    def __init__(self, *args, variant: str = "region_entity",
+                 num_regions: int = 8, context_init_seed: Optional[int] = None,
+                 **kwargs):
+        super().__init__(*args, **kwargs)
+        self.variant = str(variant)
+        self.num_regions = int(num_regions)
+        self.context_init_seed = (
+            None if self.init_seed is None else
+            int(context_init_seed if context_init_seed is not None
+                else derive_context_init_seed(self.init_seed))
+        )
+        if self.context_init_seed is not None:
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(self.context_init_seed)
+                self.context = RegionalContext(
+                    hidden_dim=self.hidden_dim,
+                    mesh_feat_dim=self.mesh_encoder.in_features,
+                    beam_feat_dim=self.beam_encoder.in_features,
+                    plate_feat_dim=self.plate_encoder.in_features,
+                    variant=self.variant,
+                    num_regions=self.num_regions,
+                )
+        else:
+            self.context = RegionalContext(
+                hidden_dim=self.hidden_dim,
+                mesh_feat_dim=self.mesh_encoder.in_features,
+                beam_feat_dim=self.beam_encoder.in_features,
+                plate_feat_dim=self.plate_encoder.in_features,
+                variant=self.variant,
+                num_regions=self.num_regions,
+            )
+
+    def forward(self, batch):
+        x_dict = {
+            "mesh_node": self.mesh_encoder(batch["mesh_node"].x),
+            "beam_element": self.beam_encoder(batch["beam_element"].x),
+            "plate_element": self.plate_encoder(batch["plate_element"].x),
+        }
+        edge_index_dict = {}
+        for et in EDGE_TYPES:
+            edge_index_dict[et] = batch[et].edge_index
+
+        q = self.context.summary_descriptor(batch)
+        regions = self.context.build_regions(batch)
+
+        for conv in self.convs:
+            x_dict = conv(x_dict, edge_index_dict)
+            x_dict = {k: self._activation(v) for k, v in x_dict.items()}
+            x_dict = {k: F.dropout(v, p=self.dropout, training=self.training)
+                      for k, v in x_dict.items()}
+            if self.use_layer_norm:
+                x_dict = {k: self.layer_norms[k](v) for k, v in x_dict.items()}
+            x_dict = self.context.forward_step(x_dict, batch, q, regions)
+
+        return (self.disp_decoder(x_dict["mesh_node"]),
+                self.force_decoder(x_dict["beam_element"]))

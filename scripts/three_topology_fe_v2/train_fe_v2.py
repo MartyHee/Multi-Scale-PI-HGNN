@@ -254,6 +254,14 @@ def _identity_extra(topology: str, model_name: str, seed: int) -> dict:
     if model_name in ("hgt_global", "hgt_global_off"):
         from src.models.baselines.hgt_global import derive_global_init_seed
         out["global_init_seed"] = derive_global_init_seed(int(seed))
+    if model_name == "hgt_global_beam":
+        from src.models.baselines.hgt_global import derive_global_init_seed
+        from src.models.baselines.hgt_global_beam import derive_beam_init_seed
+        out["global_init_seed"] = derive_global_init_seed(int(seed))
+        out["beam_init_seed"] = derive_beam_init_seed(int(seed))
+    if model_name in ("hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity"):
+        from src.models.baselines.hgt_regional import derive_context_init_seed
+        out["context_init_seed"] = derive_context_init_seed(int(seed))
     out.update(_cache_hashes(topology))
     return out
 
