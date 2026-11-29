@@ -1,0 +1,68 @@
+# 2026-11-30 global-path + final regional residual batch.
+# Prepared for 18 independent tasks (3 templates x 2 readouts x 3 seeds).
+# NOT executed by cc.  The original HGT-global path is kept; the regional
+# branch is added only after the final layer and before the decoders.
+status: prepared_not_executed
+formal_training_authorized: false
+data:
+  package_root: null
+  processed_root: null
+  dtype: float32
+  verify_hash: true
+training:
+  seeds: [20261117, 20261118, 20261119]
+  batch_size: 4
+  epochs: 200
+  lr: 0.001
+  weight_decay: 0.0
+  early_stopping_patience: 15
+  min_delta: 0.0
+  grad_clip: 5.0
+  selection_metric: three_slice_graph_equal_task_equal_component_equal_normalized_mse
+  physics_loss_weight: 0.0
+  max_train_batches_per_epoch: null
+  val_batch_size: 4
+  diagnostic: false
+  device: cpu
+  predictions_format: npz
+  init_policy: run_seed
+models:
+  # Reference path; not a new task in this batch (old HGT-global is reused).
+  hgt_global:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    global_mode: mesh_global
+    global_fusion: gated_residual
+  # Uniform readout: same regional tokens/q/FiLM/value/fusion as the entity
+  # variant; only mean pooling over the K tokens differs.
+  hgt_global_region_uniform:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    global_mode: mesh_global
+    global_fusion: gated_residual
+    variant: region_uniform
+    num_regions: 8
+  # Entity readout: same shared regional modules; single-head query/key only.
+  hgt_global_region_entity:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    global_mode: mesh_global
+    global_fusion: gated_residual
+    variant: region_entity
+    num_regions: 8
+ml: {}

@@ -424,6 +424,10 @@ def train_fold(model_name: str, model, train_ds, val_ds, stats, cfg: Dict[str, A
                    "order_sha256": hashlib.sha256(json.dumps(order).encode()).hexdigest()[:16],
                    "train_sec": round(t_val0 - t_ep0, 3),
                    "val_sec": round(t_val1 - t_val0, 3), "mem_mb": _mem_used_mb()}
+            if hasattr(model, "get_region_stats"):
+                rs = model.get_region_stats()
+                if rs is not None:
+                    rec["region_stats"] = rs
             log["epochs_log"].append(rec)
             ck_common = {"identity": identity, "config": cfg, "seed": seed,
                          "epoch": epoch + 1, "best_val": best_val, "best_epoch": best_epoch,

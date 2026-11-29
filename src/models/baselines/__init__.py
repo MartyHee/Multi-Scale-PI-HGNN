@@ -9,6 +9,7 @@ from src.models.baselines.ms_hgt import MSHGTBaseline
 from src.models.baselines.hgt_global import HGTGlobalBaseline
 from src.models.baselines.hgt_global_beam import HGTGlobalBeamBaseline
 from src.models.baselines.hgt_regional import HGTRegionalBaseline
+from src.models.baselines.hgt_global_region import HGTGlobalRegionResidual
 from src.models.baselines.edge_aware_mpnn import EdgeAwareMPNNBaseline
 from src.models.baselines.homogeneous_extra import GraphSAGEBaseline, GINBaseline
 from src.models.baselines.spectral_lift import SpectralLiftBaseline
@@ -29,6 +30,7 @@ __all__ = [
     "HGTGlobalBaseline",
     "HGTGlobalBeamBaseline",
     "HGTRegionalBaseline",
+    "HGTGlobalRegionResidual",
     "EdgeAwareMPNNBaseline",
     "GraphSAGEBaseline",
     "GINBaseline",

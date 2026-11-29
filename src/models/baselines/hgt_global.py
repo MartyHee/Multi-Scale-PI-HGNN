@@ -330,16 +330,19 @@ class HGTGlobalBaseline(nn.Module):
         )
         return torch.nan_to_num(pooled, nan=0.0)
 
-    def forward(self, batch) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Forward pass.
+    def encode(self, batch) -> Dict[str, torch.Tensor]:
+        """Run the HGT-global path and return the final hidden states.
+
+        This is the exact forward path used by :meth:`forward`; it stops before
+        the two decoders so subclasses can add a final-layer side branch without
+        duplicating or changing the backbone/global logic.
 
         Args:
             batch: ``HeteroDataBatch`` with 3 node types and 5 edge types.
 
         Returns:
-            ``(pred_disp, pred_force)``:
-                - pred_disp:  ``(total_mesh_nodes, 6)``
-                - pred_force: ``(total_beam_elements, 12)``
+            ``x_dict`` with ``mesh_node``, ``beam_element`` and ``plate_element``
+            hidden states after the last HGT layer (and the mesh global fusion).
         """
         device = batch["mesh_node"].x.device
         if self.global_mode == "off":
@@ -387,10 +390,6 @@ class HGTGlobalBaseline(nn.Module):
                 broadcast = self.global_bcast(g_new)[batch_vec]       # (N, H)
                 x_dict["mesh_node"] = self.fusion(h_mesh, broadcast)
 
-        # ---- 5. Decode ----
-        pred_disp = self.disp_decoder(x_dict["mesh_node"])
-        pred_force = self.force_decoder(x_dict["beam_element"])
-
         # Diagnostics
         self._last_global_stats = {
             "global_mode": self.global_mode,
@@ -406,7 +405,22 @@ class HGTGlobalBaseline(nn.Module):
                 else None
             ),
         }
+        return x_dict
 
+    def forward(self, batch) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Forward pass.
+
+        Args:
+            batch: ``HeteroDataBatch`` with 3 node types and 5 edge types.
+
+        Returns:
+            ``(pred_disp, pred_force)``:
+                - pred_disp:  ``(total_mesh_nodes, 6)``
+                - pred_force: ``(total_beam_elements, 12)``
+        """
+        x_dict = self.encode(batch)
+        pred_disp = self.disp_decoder(x_dict["mesh_node"])
+        pred_force = self.force_decoder(x_dict["beam_element"])
         return pred_disp, pred_force
 
     def get_global_stats(self) -> Optional[Dict]:

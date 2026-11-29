@@ -18,6 +18,8 @@ GRADIENT_MODELS = {
     "meshgraphnet_explore", "transolver_plus_explore", "linearno_explore",
     # 2026-11-29 regional-context development variants
     "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
+    # 2026-11-30 global-path + final regional residual (two readouts)
+    "hgt_global_region_uniform", "hgt_global_region_entity",
 }
 NON_GRADIENT_MODELS = {"ridge", "hist_gb"}
 
@@ -41,6 +43,9 @@ def build_gradient_model(name: str, cfg: Dict[str, Any]):
     if name in ("hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity"):
         from src.models.baselines.hgt_regional import HGTRegionalBaseline
         return HGTRegionalBaseline(**cfg)
+    if name in ("hgt_global_region_uniform", "hgt_global_region_entity"):
+        from src.models.baselines.hgt_global_region import HGTGlobalRegionResidual
+        return HGTGlobalRegionResidual(**cfg)
     if name in ("hgt", "hgt_capmatch"):
         from src.models.baselines.hgt_baseline import HGTBaseline
         return HGTBaseline(**cfg)

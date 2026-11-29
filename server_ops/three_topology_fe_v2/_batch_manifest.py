@@ -34,7 +34,8 @@ GRADIENT_MODELS = {"mlp", "hgt_global", "hgt", "rgcn", "gcn", "gat", "graphsage"
                    "hgt_global_off", "hgt_capmatch", "fullfield_mlp", "fullfield_query_mlp",
                    "meshgraphnet", "transolver", "linearno",
                    "meshgraphnet_explore", "transolver_plus_explore", "linearno_explore",
-                   "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity"}
+                   "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
+                   "hgt_global_region_uniform", "hgt_global_region_entity"}
 ML_MODELS = {"ridge", "hist_gb"}
 TOPO_ORDER = {"topology1": 0, "topology2": 1, "topology3": 2}
 MODEL_ORDER = {"mlp": 0, "hgt_global": 1, "hgt": 2, "rgcn": 3, "gcn": 4, "gat": 5,
@@ -43,7 +44,8 @@ MODEL_ORDER = {"mlp": 0, "hgt_global": 1, "hgt": 2, "rgcn": 3, "gcn": 4, "gat": 
                "meshgraphnet": 13, "transolver": 14, "linearno": 15,
                "meshgraphnet_explore": 17, "transolver_plus_explore": 18, "linearno_explore": 19,
                "fullfield_query_mlp": 16, "hgt_global_beam": 20,
-               "hgt_ctx_pool": 21, "hgt_ctx_region": 22, "hgt_ctx_entity": 23}
+               "hgt_ctx_pool": 21, "hgt_ctx_region": 22, "hgt_ctx_entity": 23,
+               "hgt_global_region_uniform": 24, "hgt_global_region_entity": 25}
 
 
 def native(s):

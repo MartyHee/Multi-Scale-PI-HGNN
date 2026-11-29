@@ -1,0 +1,14 @@
+# Prepared 2026-11-30; global-path + final regional residual, one independent task.
+# Batch max 6 concurrent GPUs; run one template wave (6 tasks) at a time.
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh gregion_t2_uniform_s17.yaml
+job_name: gregion_t2_uniform_s17
+batch_id: fv2_gregion18_20261130_01
+mode: formal
+train_config: configs/three_topology_fe_v2/global_region_residual.yaml
+description: "hgt_global_region_uniform topology2 seed 20261117; final-layer regional residual, uniform readout"
+tasks:
+  - topology: topology2
+    model: hgt_global_region_uniform
+    seeds: [20261117]
+    device: gpu
+    worker: gregion_t2_uniform_s17
