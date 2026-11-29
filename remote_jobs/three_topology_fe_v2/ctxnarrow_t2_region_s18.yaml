@@ -1,0 +1,14 @@
+# Prepared 2026-11-29; narrow T1/T2 expansion, one independent task. NOT started by cc.
+# Max 6 concurrent GPUs for this batch; run the T1 wave first, then T2.
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh ctxnarrow_t2_region_s18.yaml
+job_name: ctxnarrow_t2_region_s18
+batch_id: fv2_ctxnarrow12_20261129_01
+mode: formal
+train_config: configs/three_topology_fe_v2/regional_context.yaml
+description: "hgt_ctx_region topology2 seed 20261118; V2 uniform readout control"
+tasks:
+  - topology: topology2
+    model: hgt_ctx_region
+    seeds: [20261118]
+    device: gpu
+    worker: ctxnarrow_t2_region_s18
