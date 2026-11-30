@@ -35,7 +35,8 @@ GRADIENT_MODELS = {"mlp", "hgt_global", "hgt", "rgcn", "gcn", "gat", "graphsage"
                    "meshgraphnet", "transolver", "linearno",
                    "meshgraphnet_explore", "transolver_plus_explore", "linearno_explore",
                    "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
-                   "hgt_global_region_uniform", "hgt_global_region_entity"}
+                   "hgt_global_region_uniform", "hgt_global_region_entity",
+                   "v3_constant_descriptor", "v3_random_membership"}
 ML_MODELS = {"ridge", "hist_gb"}
 TOPO_ORDER = {"topology1": 0, "topology2": 1, "topology3": 2}
 MODEL_ORDER = {"mlp": 0, "hgt_global": 1, "hgt": 2, "rgcn": 3, "gcn": 4, "gat": 5,
@@ -45,7 +46,8 @@ MODEL_ORDER = {"mlp": 0, "hgt_global": 1, "hgt": 2, "rgcn": 3, "gcn": 4, "gat": 
                "meshgraphnet_explore": 17, "transolver_plus_explore": 18, "linearno_explore": 19,
                "fullfield_query_mlp": 16, "hgt_global_beam": 20,
                "hgt_ctx_pool": 21, "hgt_ctx_region": 22, "hgt_ctx_entity": 23,
-               "hgt_global_region_uniform": 24, "hgt_global_region_entity": 25}
+               "hgt_global_region_uniform": 24, "hgt_global_region_entity": 25,
+               "v3_constant_descriptor": 26, "v3_random_membership": 27}
 
 
 def native(s):

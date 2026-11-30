@@ -267,6 +267,24 @@ def _identity_extra(topology: str, model_name: str, seed: int) -> dict:
         from src.models.baselines.hgt_regional import derive_context_init_seed
         out["global_init_seed"] = derive_global_init_seed(int(seed))
         out["context_init_seed"] = derive_context_init_seed(int(seed))
+    if model_name in ("v3_constant_descriptor", "v3_random_membership"):
+        from src.models.baselines.hgt_regional import (
+            derive_context_init_seed, membership_perm_sha256)
+        out["context_init_seed"] = derive_context_init_seed(int(seed))
+        out["ablation"] = model_name
+        if model_name == "v3_constant_descriptor":
+            out["q_mode"] = "constant"
+            out["membership_mode"] = "fps"
+        else:
+            out["q_mode"] = "normal"
+            out["membership_mode"] = "random"
+            out["membership_seed"] = 20261130
+            st = stats_mod.load_stats(paths.PROCESSED_ROOT / "stats" / f"{topology}.json")
+            n_nodes = int(st["counts"]["node_rows"]) // int(st["counts"]["samples"])
+            out["membership_node_count"] = n_nodes
+            out["membership_rule"] = "fixed_permutation_of_fps_rows"
+            out["node_order_rule"] = "dataset_graph_order"
+            out["membership_perm_sha256"] = membership_perm_sha256(n_nodes, 20261130)
     out.update(_cache_hashes(topology))
     return out
 

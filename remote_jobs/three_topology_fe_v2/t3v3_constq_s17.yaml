@@ -1,0 +1,14 @@
+# Prepared 2026-11-30; T3-only V3 focused ablation, one independent task.
+# Batch max 6 concurrent GPUs; all six tasks may run in one wave.
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh t3v3_constq_s17.yaml
+job_name: t3v3_constq_s17
+batch_id: fv2_t3v3_ablation6_20261130_01
+mode: formal
+train_config: configs/three_topology_fe_v2/t3_v3_ablation.yaml
+description: "v3_constant_descriptor topology3 seed 20261117; T3 V3 focused ablation"
+tasks:
+  - topology: topology3
+    model: v3_constant_descriptor
+    seeds: [20261117]
+    device: gpu
+    worker: t3v3_constq_s17

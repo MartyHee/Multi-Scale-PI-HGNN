@@ -26,6 +26,7 @@ spatial field.  It is intentionally named ``q`` / summary descriptor, not
 """
 from __future__ import annotations
 
+import hashlib
 import math
 from typing import Dict, List, Optional, Tuple
 
@@ -43,6 +44,23 @@ def derive_context_init_seed(seed: int) -> int:
     return value if value else 1
 
 
+def derive_membership_permutation(n: int, seed: int) -> torch.Tensor:
+    """Fixed CPU permutation for the random-membership ablation.
+
+    Uses a private Generator so the global/training RNG streams are untouched.
+    The permutation depends only on (n, seed); for T3 n=4770 is fixed across
+    designs/loads, so every graph uses the same frozen node-index partition.
+    """
+    gen = torch.Generator(device="cpu")
+    gen.manual_seed(int(seed))
+    return torch.randperm(int(n), generator=gen)
+
+
+def membership_perm_sha256(n: int, seed: int) -> str:
+    perm = derive_membership_permutation(n, seed)
+    return hashlib.sha256(perm.numpy().tobytes()).hexdigest()
+
+
 class RegionalContext(nn.Module):
     """Regional/global context builder and gated-residual fusion.
 
@@ -53,24 +71,38 @@ class RegionalContext(nn.Module):
     """
 
     VARIANTS = ("global_pool", "region_uniform", "region_entity")
+    Q_MODES = ("normal", "constant")
+    MEMBERSHIP_MODES = ("fps", "random")
 
     def __init__(
         self,
-        hidden_dim: int,
-        mesh_feat_dim: int,
-        beam_feat_dim: int,
-        plate_feat_dim: int,
+        hidden_dim,
+        mesh_feat_dim,
+        beam_feat_dim,
+        plate_feat_dim,
         variant: str = "region_entity",
         num_regions: int = 8,
+        q_mode: str = "normal",
+        membership_mode: str = "fps",
+        membership_seed: int = 20261130,
     ):
         super().__init__()
         if variant not in self.VARIANTS:
             raise ValueError(f"unknown variant {variant!r}; options {self.VARIANTS}")
+        if q_mode not in self.Q_MODES:
+            raise ValueError(f"unknown q_mode {q_mode!r}; options {self.Q_MODES}")
+        if membership_mode not in self.MEMBERSHIP_MODES:
+            raise ValueError(
+                f"unknown membership_mode {membership_mode!r}; options {self.MEMBERSHIP_MODES}")
         if int(mesh_feat_dim) < 15:
             raise ValueError("mesh_feat_dim must be at least 15 for load/support summary")
         self.hidden_dim = int(hidden_dim)
         self.variant = str(variant)
         self.num_regions = int(num_regions)
+        self.q_mode = str(q_mode)
+        self.membership_mode = str(membership_mode)
+        self.membership_seed = int(membership_seed)
+        self._membership_perm_cache = {}
         if self.num_regions < 2:
             raise ValueError("num_regions must be >= 2")
         self.descriptor_dim = 12 + 6 + int(beam_feat_dim) + int(plate_feat_dim)
@@ -131,6 +163,10 @@ class RegionalContext(nn.Module):
         if desc.shape[1] != self.descriptor_dim:
             raise RuntimeError(
                 f"summary descriptor dim {desc.shape[1]} != {self.descriptor_dim}")
+        if self.q_mode == "constant":
+            # Ablation A: replace the 45-d descriptor by an all-zero constant
+            # before q_mlp.  q_mlp/FiLM/anchor and all other parameters remain.
+            desc = torch.zeros_like(desc)
         return self.q_mlp(desc)
 
     # ------------------------------------------------------------------
@@ -199,6 +235,17 @@ class RegionalContext(nn.Module):
         out = out * valid.unsqueeze(1)
         return out, valid
 
+    def _membership_perm(self, n: int, device: torch.device) -> torch.Tensor:
+        if n not in self._membership_perm_cache:
+            self._membership_perm_cache[n] = derive_membership_permutation(
+                n, self.membership_seed)
+        return self._membership_perm_cache[n].to(device)
+
+    def membership_perm_sha256(self, n: int) -> Optional[str]:
+        if self.membership_mode != "random":
+            return None
+        return membership_perm_sha256(n, self.membership_seed)
+
     def build_regions(self, batch) -> Optional[List[Dict[str, torch.Tensor]]]:
         """Per-graph input-only region memberships; None for V1."""
         if self.variant == "global_pool":
@@ -221,6 +268,13 @@ class RegionalContext(nn.Module):
             c = self._normalize_coords(raw[m0:m1])
             anchors = self._fps_anchors(c, self.num_regions)
             a_m = self._nearest_one_hot(c, anchors)
+            if self.membership_mode == "random":
+                # Ablation B: fixed permutation of the membership rows relative
+                # to mesh-node indices.  Region sizes are preserved exactly;
+                # anchors are unchanged; beam/plate assignments are rebuilt
+                # below from the shuffled mesh membership.
+                n = int(m1 - m0)
+                a_m = a_m[self._membership_perm(n, a_m.device)]
             a_b, valid_b = self._member_assignment(
                 a_m, ei_b, m0, m1, b0, b1, b1 - b0)
             a_p, valid_p = self._member_assignment(
@@ -386,35 +440,36 @@ class HGTRegionalBaseline(HGTBaseline):
 
     def __init__(self, *args, variant: str = "region_entity",
                  num_regions: int = 8, context_init_seed: Optional[int] = None,
-                 **kwargs):
+                 q_mode: str = "normal", membership_mode: str = "fps",
+                 membership_seed: int = 20261130, **kwargs):
         super().__init__(*args, **kwargs)
         self.variant = str(variant)
         self.num_regions = int(num_regions)
+        self.q_mode = str(q_mode)
+        self.membership_mode = str(membership_mode)
+        self.membership_seed = int(membership_seed)
         self.context_init_seed = (
             None if self.init_seed is None else
             int(context_init_seed if context_init_seed is not None
                 else derive_context_init_seed(self.init_seed))
         )
+        ctx_kwargs = dict(
+            hidden_dim=self.hidden_dim,
+            mesh_feat_dim=self.mesh_encoder.in_features,
+            beam_feat_dim=self.beam_encoder.in_features,
+            plate_feat_dim=self.plate_encoder.in_features,
+            variant=self.variant,
+            num_regions=self.num_regions,
+            q_mode=self.q_mode,
+            membership_mode=self.membership_mode,
+            membership_seed=self.membership_seed,
+        )
         if self.context_init_seed is not None:
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(self.context_init_seed)
-                self.context = RegionalContext(
-                    hidden_dim=self.hidden_dim,
-                    mesh_feat_dim=self.mesh_encoder.in_features,
-                    beam_feat_dim=self.beam_encoder.in_features,
-                    plate_feat_dim=self.plate_encoder.in_features,
-                    variant=self.variant,
-                    num_regions=self.num_regions,
-                )
+                self.context = RegionalContext(**ctx_kwargs)
         else:
-            self.context = RegionalContext(
-                hidden_dim=self.hidden_dim,
-                mesh_feat_dim=self.mesh_encoder.in_features,
-                beam_feat_dim=self.beam_encoder.in_features,
-                plate_feat_dim=self.plate_encoder.in_features,
-                variant=self.variant,
-                num_regions=self.num_regions,
-            )
+            self.context = RegionalContext(**ctx_kwargs)
 
     def forward(self, batch):
         x_dict = {

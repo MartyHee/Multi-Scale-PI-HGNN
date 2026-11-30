@@ -1,0 +1,70 @@
+# 2026-11-30 T3-only V3 focused ablations.
+# Two conditions x three seeds; prepared but NOT executed by cc.
+# Default V3 behavior is unchanged; these are thin config switches on the
+# original per-layer regional V3 (hgt_ctx_entity), not the global+residual line.
+status: prepared_not_executed
+formal_training_authorized: false
+data:
+  package_root: null
+  processed_root: null
+  dtype: float32
+  verify_hash: true
+training:
+  seeds: [20261117, 20261118, 20261119]
+  batch_size: 4
+  epochs: 200
+  lr: 0.001
+  weight_decay: 0.0
+  early_stopping_patience: 15
+  min_delta: 0.0
+  grad_clip: 5.0
+  selection_metric: three_slice_graph_equal_task_equal_component_equal_normalized_mse
+  physics_loss_weight: 0.0
+  max_train_batches_per_epoch: null
+  val_batch_size: 4
+  diagnostic: false
+  device: cpu
+  predictions_format: npz
+  init_policy: run_seed
+models:
+  # Original V3 default, kept for local comparison; not a task in this batch.
+  hgt_ctx_entity:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    variant: region_entity
+    num_regions: 8
+    q_mode: normal
+    membership_mode: fps
+  # A: 45-d summary descriptor replaced by an all-zero constant before q_mlp.
+  v3_constant_descriptor:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    variant: region_entity
+    num_regions: 8
+    q_mode: constant
+    membership_mode: fps
+  # B: fixed random permutation of the FPS membership rows vs mesh indices.
+  v3_random_membership:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    variant: region_entity
+    num_regions: 8
+    q_mode: normal
+    membership_mode: random
+    membership_seed: 20261130
+ml: {}

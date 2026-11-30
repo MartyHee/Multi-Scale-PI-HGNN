@@ -27,7 +27,8 @@ GRADIENT_MODELS = {"mlp", "hgt_global", "hgt", "rgcn", "gcn", "gat", "graphsage"
                    "meshgraphnet", "transolver", "linearno",
                    "meshgraphnet_explore", "transolver_plus_explore", "linearno_explore",
                    "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
-                   "hgt_global_region_uniform", "hgt_global_region_entity"}
+                   "hgt_global_region_uniform", "hgt_global_region_entity",
+                   "v3_constant_descriptor", "v3_random_membership"}
 ML_MODELS = {"ridge", "hist_gb"}
 ALL_MODELS = GRADIENT_MODELS | ML_MODELS
 TOPOLOGIES = {"topology1", "topology2", "topology3"}

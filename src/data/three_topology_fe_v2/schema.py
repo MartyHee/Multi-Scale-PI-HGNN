@@ -65,6 +65,7 @@ INIT_FROM_RUN_SEED = {
     "hgt", "hgt_global", "hgt_capmatch", "hgt_global_off",
     "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
     "hgt_global_region_uniform", "hgt_global_region_entity",
+    "v3_constant_descriptor", "v3_random_membership",
 }
 
 
