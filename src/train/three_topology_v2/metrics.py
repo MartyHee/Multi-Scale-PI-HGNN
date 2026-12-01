@@ -123,6 +123,12 @@ class MetricsAccumulator:
             per_graph_norm_mse = g_mse / std2[None, :]           # (G, dim)
             selection_component = float(np.nanmean(per_graph_norm_mse))
             entity_norm_mse = float(np.mean((sq_sum / max(n_rows, 1)) / std2))
+            # Per-component selection-consistent values.  These are additive
+            # diagnostics only; selection_component above is unchanged.
+            for c, item in enumerate(comps):
+                item["graph_equal_mse"] = float(np.nanmean(g_mse[:, c]))
+                item["graph_equal_rmse"] = float(np.sqrt(np.nanmean(g_mse[:, c])))
+                item["graph_equal_norm_mse"] = float(np.nanmean(per_graph_norm_mse[:, c]))
 
             # per-topology overall
             per_topo = {}

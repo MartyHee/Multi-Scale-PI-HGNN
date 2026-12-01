@@ -180,7 +180,8 @@ def _shuffle_order(n: int, seed: int, epoch: int) -> List[int]:
 # Validation
 # ---------------------------------------------------------------------------
 def validate(model, dataset, stats, batch_size: int, device: torch.device,
-             max_batches: Optional[int] = None, collect_predictions: bool = False):
+             max_batches: Optional[int] = None, collect_predictions: bool = False,
+             timing: bool = False):
     from src.data.three_topology_v2 import stats as stats_mod
     model.eval()
     acc = MetricsAccumulator()
@@ -188,13 +189,25 @@ def validate(model, dataset, stats, batch_size: int, device: torch.device,
     force_inv = lambda t: stats_mod.inverse_transform_force(t, stats)
     n_batches = 0
     exported: List[Dict] = []
+    data_sec = 0.0
+    forward_sec = 0.0
     with torch.no_grad():
         for s in range(0, len(dataset), batch_size):
             if max_batches is not None and n_batches >= max_batches:
                 break
             idxs = list(range(s, min(s + batch_size, len(dataset))))
+            t_data0 = time.perf_counter()
             batch, ids = _batch_from(dataset, idxs, device)
+            if timing and device.type == "cuda":
+                torch.cuda.synchronize(device)
+            data_sec += time.perf_counter() - t_data0
+            if timing and device.type == "cuda":
+                torch.cuda.synchronize(device)
+            t_fwd0 = time.perf_counter()
             pred_disp, pred_force = model(batch)
+            if timing and device.type == "cuda":
+                torch.cuda.synchronize(device)
+            forward_sec += time.perf_counter() - t_fwd0
             _assert_finite(pred_disp, "validation pred_disp")
             _assert_finite(pred_force, "validation pred_force")
             pd = disp_inv(pred_disp).cpu().numpy()
@@ -222,6 +235,8 @@ def validate(model, dataset, stats, batch_size: int, device: torch.device,
             "selection_metric": metrics.get("selection_metric"),
             "entity_weighted_norm_mse": (metrics.get("disp", {}).get("entity_weighted_norm_mse")
                                          if n_batches else None),
+            "timing": {"data_sec": data_sec, "forward_sec": forward_sec}
+                      if timing else None,
             "exported": exported}
 
 

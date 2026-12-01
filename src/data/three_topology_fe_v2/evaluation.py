@@ -27,13 +27,15 @@ class MultiSliceEvaluator:
         self.last = None
         self.last_per_slice: Dict[str, Dict[str, Any]] = {}
 
-    def __call__(self, model, batch_size: int, device, collect_predictions: bool = False):
+    def __call__(self, model, batch_size: int, device, collect_predictions: bool = False,
+                 timing: bool = False):
         results = []
         self.last_per_slice = {}
         for name, ds in self.slices:
             r = engine.validate(model, ds, self.stats, batch_size, device,
                                 max_batches=self.max_batches,
-                                collect_predictions=collect_predictions)
+                                collect_predictions=collect_predictions,
+                                timing=timing)
             results.append((name, r))
             self.last_per_slice[name] = r
         vals = [r["selection_metric"] for _, r in results
@@ -49,6 +51,13 @@ class MultiSliceEvaluator:
             "slice_metrics": {name: r["metrics"] for name, r in results},
             "slice_entity_weighted_norm_mse": {
                 name: r["entity_weighted_norm_mse"] for name, r in results},
+            "slice_timing": {name: r.get("timing") for name, r in results},
+            "timing": ({
+                "data_sec": sum((r.get("timing") or {}).get("data_sec", 0.0)
+                                for _, r in results),
+                "forward_sec": sum((r.get("timing") or {}).get("forward_sec", 0.0)
+                                   for _, r in results),
+            } if timing else None),
             "metrics": {"slice_metrics": {name: r["metrics"] for name, r in results}},
             "exported": [x for _, r in results for x in r.get("exported", [])],
         }
