@@ -88,6 +88,34 @@ def posix_rel(path: Path) -> str:
     return path.resolve().relative_to(MODEL_ROOT.resolve()).as_posix()
 
 
+def data_paths(cfg: dict) -> dict:
+    """Resolve the explicit protocol/stats files from the train config."""
+    data = (cfg or {}).get("data") or {}
+    pid = str(data.get("protocol_id") or "protocol_v1")
+    if pid == "protocol_v1":
+        defaults = {
+            "protocol_file": "splits/protocol_v1.json",
+            "ledger_file": "splits/role_ledger_v1.csv",
+            "split_manifest_file": "splits/split_manifest.json",
+            "stats_dir": "stats",
+        }
+    else:
+        defaults = {
+            "protocol_file": f"{pid}/protocol.json",
+            "ledger_file": f"{pid}/role_ledger.csv",
+            "split_manifest_file": f"{pid}/split_manifest.json",
+            "stats_dir": f"{pid}/stats",
+        }
+    return {
+        "id": pid,
+        "protocol_file": str(data.get("protocol_file") or defaults["protocol_file"]),
+        "ledger_file": str(data.get("ledger_file") or defaults["ledger_file"]),
+        "split_manifest_file": str(
+            data.get("split_manifest_file") or defaults["split_manifest_file"]),
+        "stats_dir": str(data.get("stats_dir") or defaults["stats_dir"]),
+    }
+
+
 def die(msg: str) -> None:
     print(f"[BATCH MANIFEST ERROR] {msg}", file=sys.stderr)
     sys.exit(1)
@@ -136,6 +164,8 @@ def code_hash() -> str:
 
 
 def git_commit() -> str:
+    if os.environ.get("THREE_TOPO_SKIP_GIT") == "1":
+        return "not_queried_local_prepare"
     try:
         return subprocess.check_output(["git", "-C", str(MODEL_ROOT), "rev-parse", "HEAD"],
                                        text=True, stderr=subprocess.DEVNULL).strip()
@@ -143,11 +173,7 @@ def git_commit() -> str:
         return "unknown"
 
 
-def _protocol_counts() -> dict:
-    path = PROCESSED_ROOT / "splits" / "protocol_v1.json"
-    if not path.is_file():
-        die(f"protocol_v1.json not found: {path}")
-    prot = json.loads(path.read_text(encoding="utf-8"))
+def _protocol_counts(prot: dict, topologies) -> dict:
     # The index is the authoritative topology mapping; roles are cell-level.
     idx_rows = [json.loads(line) for line in
                 (PACKAGE_ROOT / "samples.jsonl").read_text(encoding="utf-8").splitlines()
@@ -156,7 +182,13 @@ def _protocol_counts() -> dict:
     for r in idx_rows:
         by_topo.setdefault(r["topology_token"], []).append(r["sample_id"])
     counts = {}
-    for topo, sids in by_topo.items():
+    for topo in topologies:
+        sids = by_topo.get(topo, [])
+        if not sids:
+            die(f"no sample ids for topology {topo!r}")
+        missing = [s for s in sids if s not in prot.get("roles", {})]
+        if missing:
+            die(f"{topo}: protocol has no role for {len(missing)} samples, e.g. {missing[:3]}")
         counts[topo] = {p: {role: sum(1 for s in sids if prot["roles"][s][p] == role)
                             for role in ("train", "val", "test", "blocked")}
                         for p in "ABC"}
@@ -166,21 +198,30 @@ def _protocol_counts() -> dict:
     return counts
 
 
-def _input_identity() -> dict:
-    prot = PROCESSED_ROOT / "splits" / "protocol_v1.json"
-    ledger = PROCESSED_ROOT / "splits" / "role_ledger_v1.csv"
-    split_man = PROCESSED_ROOT / "splits" / "split_manifest.json"
-    stats = {}
-    for topo in ("topology1", "topology2", "topology3"):
-        p = PROCESSED_ROOT / "stats" / f"{topo}.json"
-        if not p.is_file():
-            die(f"stats missing: {p}")
-        stats[topo] = sha_raw(p)
+def _input_identity(cfg: dict, topologies) -> dict:
+    active = data_paths(cfg)
+    prot = PROCESSED_ROOT / active["protocol_file"]
+    ledger = PROCESSED_ROOT / active["ledger_file"]
+    split_man = PROCESSED_ROOT / active["split_manifest_file"]
     for p in (prot, ledger, split_man):
         if not p.is_file():
             die(f"frozen split input missing: {p}")
+    protocol = json.loads(prot.read_text(encoding="utf-8"))
+    if active["id"] != "protocol_v1" and protocol.get("protocol_id") is None:
+        die(f"non-default protocol {active['id']!r} has no protocol_id in {prot}")
+    if protocol.get("protocol_id") not in (None, active["id"]):
+        die(f"protocol_id mismatch: file={protocol.get('protocol_id')!r} config={active['id']!r}")
+    stats = {}
+    for topo in topologies:
+        p = PROCESSED_ROOT / active["stats_dir"] / f"{topo}.json"
+        if not p.is_file():
+            die(f"stats missing: {p}")
+        binding = (protocol.get("stats") or {}).get(topo) or {}
+        if binding.get("sha256") and binding["sha256"] != sha_raw(p):
+            die(f"stats hash mismatch for {topo}: {p}")
+        stats[topo] = sha_raw(p)
     design, design_meta, geometry, loads = {}, {}, {}, {}
-    for topo in ("topology1", "topology2", "topology3"):
+    for topo in topologies:
         paths = {
             "design": PROCESSED_ROOT / "shared" / f"{topo}_design_members.npz",
             "design_meta": PROCESSED_ROOT / "shared" / f"{topo}_design_cache.json",
@@ -194,7 +235,7 @@ def _input_identity() -> dict:
         design_meta[topo] = sha_raw(paths["design_meta"])
         geometry[topo] = sha_raw(paths["geometry"])
         loads[topo] = sha_raw(paths["loads"])
-    return {
+    out = {
         "samples_jsonl_sha256": sha_raw(PACKAGE_ROOT / "samples.jsonl"),
         "dataset_manifest_sha256": sha_raw(PACKAGE_ROOT / "dataset_manifest.json"),
         "feature_schema_sha256": sha_lf(CONFIG_ROOT / "feature_schema.json"),
@@ -207,10 +248,18 @@ def _input_identity() -> dict:
         "design_cache_meta_sha256": design_meta,
         "shared_geometry_sha256": geometry,
         "field_loads_sha256": loads,
-        "role_counts": _protocol_counts(),
+        "role_counts": _protocol_counts(protocol, topologies),
         "input_dims": {"mesh_node": 15, "beam_element": 18, "plate_element": 9,
                        "mlp_force_input": 33, "ml_table_beam_input": 33},
     }
+    if active["id"] != "protocol_v1":
+        # Keep the historical protocol_v1 identity shape byte-for-byte
+        # comparable; new versions add their explicit file identity.
+        out = {"protocol_id": active["id"], "protocol_file": active["protocol_file"],
+               "role_ledger_file": active["ledger_file"],
+               "split_manifest_file": active["split_manifest_file"],
+               "stats_dir": active["stats_dir"], **out}
+    return out
 
 
 def _model_cfg(model: str, cfg: dict, seed: str, topology: str) -> dict:
@@ -279,6 +328,11 @@ def scan(batch_id: str) -> dict:
     tasks.sort(key=lambda t: (TOPO_ORDER.get(t["topology"], 9),
                               MODEL_ORDER.get(t["model"], 99),
                               str(t["seed"]), t["worker"]))
+    topologies = sorted({t["topology"] for t in tasks},
+                        key=lambda x: TOPO_ORDER.get(x, 9))
+    active = data_paths(cfg)
+    identity_topologies = (["topology1", "topology2", "topology3"]
+                           if active["id"] == "protocol_v1" else topologies)
     return {
         "schema": SCHEMA, "batch_id": batch_id,
         "train_config": train_config, "train_config_sha256": sha_lf(tc_path),
@@ -297,7 +351,7 @@ def scan(batch_id: str) -> dict:
         },
         "allow_truncation": any(t["max_batches"] is not None for t in tasks),
         "formal_training_authorized": bool((cfg or {}).get("formal_training_authorized", False)),
-        "input_identity": _input_identity(),
+        "input_identity": _input_identity(cfg, identity_topologies),
         "code_sha256": code_hash(), "git_commit": git_commit(),
         "source_jobs": sorted({t["job_file"] for t in tasks}),
         "n_tasks": len(tasks), "tasks": tasks,

@@ -51,6 +51,7 @@ TEMPLATES = ("topology1", "topology2", "topology3")
 GRADIENT = set(registry.GRADIENT_MODELS)
 ML = set(registry.NON_GRADIENT_MODELS)
 PROTOCOL_ID = "protocol_v1"
+ACTIVE_PROTOCOL = None
 SCHEMA_ID = "qt-fe-v2-run-summary-v1"
 
 
@@ -169,6 +170,11 @@ def _check_formal_preflight(man: dict, task: dict, cfg_path: Path, cfg: dict) ->
         raise Refused(str(exc), 4) from exc
     if rec.get("result") != "PASS":
         raise Refused("preflight record is not PASS", 4)
+    expected_protocol = _active_or_default()["id"]
+    manifest_protocol = (man.get("input_identity") or {}).get("protocol_id")
+    if manifest_protocol is not None and manifest_protocol != expected_protocol:
+        raise Refused(
+            f"manifest protocol {manifest_protocol!r} != active protocol {expected_protocol!r}", 4)
     checked = {tuple(x) for x in rec.get("checked", [])}
     if (task["topology"], task["model"]) not in checked:
         raise Refused(
@@ -199,15 +205,86 @@ def _expected_model_cfg(task: dict, cfg: dict) -> dict:
 # ---------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------
+def _set_active_protocol(cfg: dict) -> None:
+    """Resolve the explicit protocol/stats identity from the train config.
+
+    Older configs have no ``data.protocol_id`` and keep protocol_v1 + stats/
+    defaults.  New protocol versions must name their files explicitly so a
+    directory is never silently treated as the old default.
+    """
+    global ACTIVE_PROTOCOL, PROTOCOL_ID
+    data = (cfg or {}).get("data") or {}
+    pid = str(data.get("protocol_id") or "protocol_v1")
+    if pid == "protocol_v1":
+        defaults = {
+            "protocol_file": "splits/protocol_v1.json",
+            "ledger_file": "splits/role_ledger_v1.csv",
+            "split_manifest_file": "splits/split_manifest.json",
+            "stats_dir": "stats",
+        }
+    else:
+        defaults = {
+            "protocol_file": f"{pid}/protocol.json",
+            "ledger_file": f"{pid}/role_ledger.csv",
+            "split_manifest_file": f"{pid}/split_manifest.json",
+            "stats_dir": f"{pid}/stats",
+        }
+    ACTIVE_PROTOCOL = {
+        "id": pid,
+        "protocol_file": str(data.get("protocol_file") or defaults["protocol_file"]),
+        "ledger_file": str(data.get("ledger_file") or defaults["ledger_file"]),
+        "split_manifest_file": str(
+            data.get("split_manifest_file") or defaults["split_manifest_file"]),
+        "stats_dir": str(data.get("stats_dir") or defaults["stats_dir"]),
+    }
+    PROTOCOL_ID = pid
+
+
+def _active_or_default() -> dict:
+    if ACTIVE_PROTOCOL is not None:
+        return ACTIVE_PROTOCOL
+    return {
+        "id": PROTOCOL_ID,
+        "protocol_file": "splits/protocol_v1.json",
+        "ledger_file": "splits/role_ledger_v1.csv",
+        "split_manifest_file": "splits/split_manifest.json",
+        "stats_dir": "stats",
+    }
+
+
 def _protocol() -> dict:
-    path = paths.PROCESSED_ROOT / "splits" / f"{PROTOCOL_ID}.json"
+    active = _active_or_default()
+    path = paths.PROCESSED_ROOT / active["protocol_file"]
     if not path.is_file():
         raise Refused(f"frozen protocol missing: {path}", 4)
-    return json.loads(path.read_text(encoding="utf-8"))
+    prot = json.loads(path.read_text(encoding="utf-8"))
+    pid = prot.get("protocol_id")
+    if active["id"] != "protocol_v1" and pid is None:
+        raise Refused(
+            f"non-default protocol {active['id']!r} has no protocol_id in {path}", 4)
+    if pid is not None and str(pid) != active["id"]:
+        raise Refused(
+            f"protocol_id mismatch: file says {pid!r}, config says {active['id']!r}", 4)
+    return prot
 
 
 def _stats(topology: str) -> dict:
-    return stats_mod.load_stats(paths.PROCESSED_ROOT / "stats" / f"{topology}.json")
+    active = _active_or_default()
+    path = paths.PROCESSED_ROOT / active["stats_dir"] / f"{topology}.json"
+    if not path.is_file():
+        raise Refused(f"stats missing for {topology}: {path}", 4)
+    st = stats_mod.load_stats(path)
+    # A protocol that declares its stats binding must not silently run with a
+    # different stats file.  This catches mixed old/new protocol+stats.
+    prot = _protocol()
+    binding = (prot.get("stats") or {}).get(topology) or {}
+    if binding.get("sha256"):
+        actual = sha_raw(path)
+        if actual != binding["sha256"]:
+            raise Refused(
+                f"stats hash mismatch for {topology}: file={actual}, "
+                f"protocol expects {binding['sha256']}", 4)
+    return st
 
 
 def _shared_enabled() -> bool:
@@ -239,18 +316,28 @@ def _cache_hashes(topology: str) -> dict:
 
 
 def _identity_extra(topology: str, model_name: str, seed: int) -> dict:
-    split_dir = paths.PROCESSED_ROOT / "splits"
+    active = _active_or_default()
+    base = paths.PROCESSED_ROOT
     init_from_seed = model_name in schema.INIT_FROM_RUN_SEED
     out = {
-        "protocol_id": PROTOCOL_ID,
-        "protocol_sha256": sha_raw(split_dir / f"{PROTOCOL_ID}.json"),
-        "role_ledger_sha256": sha_raw(split_dir / "role_ledger_v1.csv"),
-        "split_manifest_sha256": sha_raw(split_dir / "split_manifest.json"),
+        "protocol_id": active["id"],
+        "protocol_sha256": sha_raw(base / active["protocol_file"]),
+        "role_ledger_sha256": sha_raw(base / active["ledger_file"]),
+        "split_manifest_sha256": sha_raw(base / active["split_manifest_file"]),
         "feature_schema_sha256": sha_lf(paths.FEATURE_SCHEMA),
         "topology": topology,
         "init_policy": "run_seed" if init_from_seed else "module_default",
         "init_seed": int(seed) if init_from_seed else None,
     }
+    if active["id"] != "protocol_v1":
+        # New protocol versions carry explicit file locations in the identity;
+        # protocol_v1 keeps its historical identity shape for old resume checks.
+        out.update({
+            "protocol_file": active["protocol_file"],
+            "role_ledger_file": active["ledger_file"],
+            "split_manifest_file": active["split_manifest_file"],
+            "stats_dir": active["stats_dir"],
+        })
     if model_name in ("hgt_global", "hgt_global_off"):
         from src.models.baselines.hgt_global import derive_global_init_seed
         out["global_init_seed"] = derive_global_init_seed(int(seed))
@@ -279,7 +366,7 @@ def _identity_extra(topology: str, model_name: str, seed: int) -> dict:
             out["q_mode"] = "normal"
             out["membership_mode"] = "random"
             out["membership_seed"] = 20261130
-            st = stats_mod.load_stats(paths.PROCESSED_ROOT / "stats" / f"{topology}.json")
+            st = _stats(topology)
             n_nodes = int(st["counts"]["node_rows"]) // int(st["counts"]["samples"])
             out["membership_node_count"] = n_nodes
             out["membership_rule"] = "fixed_permutation_of_fps_rows"
@@ -295,6 +382,9 @@ def _data_hashes(idx) -> dict:
 
 
 def _slices(idx, prot, topology: str, n_train: int | None, n_val: int | None):
+    scope = set(prot.get("scope_topologies") or TEMPLATES)
+    if topology not in scope:
+        raise Refused(f"protocol {prot.get('protocol_id', PROTOCOL_ID)!r} does not cover {topology}", 4)
     train_ids = protocol.ids_for(idx, prot, topology, "A", "train")
     val = {
         "design_val": protocol.ids_for(idx, prot, topology, "A", "val"),
@@ -357,7 +447,7 @@ def _run_gradient(args, cfg, cfg_path, task, out_dir, train_ids, val, st, idx,
     identity = engine.build_identity(
         model_name, seed, st, local, train_ids,
         [s for ids in val.values() for s in ids], _data_hashes(idx),
-        PROTOCOL_ID, task["topology"],
+        _active_or_default()["id"], task["topology"],
         extra=_identity_extra(task["topology"], model_name, seed))
     log = engine.train_fold(model_name, model, tr, SliceBundle(val_ds.values()), st, local,
                             out_dir, identity, resume_from=resume_from,
@@ -391,7 +481,7 @@ def _run_gradient(args, cfg, cfg_path, task, out_dir, train_ids, val, st, idx,
         "stop_reason": log.get("stop_reason"),
         "train_actual_updates": log.get("train_actual_updates"),
         "physics_loss_weight": 0.0, "test_constructed": False,
-        "protocol": PROTOCOL_ID, "resume": log.get("resumed"),
+        "protocol": _active_or_default()["id"], "resume": log.get("resumed"),
         "predictions_format": pred_fmt,
         "val_predictions": [f"val_predictions_{k}.{ 'npz' if pred_fmt == 'npz' else 'json'}"
                             for k in val],
@@ -467,7 +557,7 @@ def _run_ml(args, cfg, task, out_dir, train_ids, val, st, idx, max_val_batches):
         "stop_reason": "single_fit_no_epochs",
         "train_actual_updates": None,
         "physics_loss_weight": 0.0, "test_constructed": False,
-        "protocol": PROTOCOL_ID, "resume": None,
+        "protocol": _active_or_default()["id"], "resume": None,
         "fit": fit_rec,
         "predictions_format": pred_fmt,
         "val_predictions": [f"val_predictions_{k}.{ 'npz' if pred_fmt == 'npz' else 'json'}"
@@ -486,6 +576,7 @@ def _common(args):
         raise Refused(f"config not found: {cfg_path}", 4)
     import yaml
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    _set_active_protocol(cfg)
     idx = index_mod.load_index(paths.PACKAGE_ROOT)
     return cfg, cfg_path, idx
 
