@@ -1,0 +1,189 @@
+{
+  "schema": "qt-fe-v2-batch-manifest-v1",
+  "batch_id": "fv2_t3_dev_v2_split1_stage1_ln_20261202_01",
+  "train_config": "configs/three_topology_fe_v2/dev_v2_split1_ln.yaml",
+  "train_config_sha256": "720defa2fa9cca6a5e6ba28ed0f97f80035dbd085e534c6b3b9717fdc125dd44",
+  "training_effective": {
+    "epochs": 200,
+    "batch_size": 4,
+    "val_batch_size": 4,
+    "lr": 0.001,
+    "weight_decay": 0.0,
+    "early_stopping_patience": 15,
+    "min_delta": 0.0,
+    "grad_clip": 5.0,
+    "max_train_batches_per_epoch": null,
+    "selection_metric": "three_slice_graph_equal_task_equal_component_equal_normalized_mse",
+    "physics_loss_weight": 0.0
+  },
+  "allow_truncation": false,
+  "formal_training_authorized": false,
+  "input_identity": {
+    "protocol_id": "dev_v2_split1",
+    "protocol_file": "dev_v2_split1/protocol.json",
+    "role_ledger_file": "dev_v2_split1/role_ledger.csv",
+    "split_manifest_file": "dev_v2_split1/split_manifest.json",
+    "stats_dir": "dev_v2_split1/stats",
+    "samples_jsonl_sha256": "966d04722ed6e760b1e842b45f5cbddb490c2cad1d006da7b0ea86089e410d39",
+    "dataset_manifest_sha256": "0612fa1847d11d190d99d638f7c44bb2d4ecdc554c4c3074fc162b208b3851a8",
+    "feature_schema_sha256": "97dd2c589b046bd1c7e148bcd38fcf923f0be5d2c68c0d04887f82a90787cda3",
+    "protocol_sha256": "57e4b7aa69df92fee7c414c5cfcd13a663e6cd3fabceecc720d585de64d45481",
+    "role_ledger_sha256": "1b8ed02a9a9e7ca24656e5f87ebb1dc6512c4825cf863f638909248c20bc524a",
+    "split_manifest_sha256": "f04ab57a727fb8a3a976cedd79805caf2e7d650f97c5d76a50d1b1e43286d266",
+    "stats_sha256": {
+      "topology3": "0e026f6523b0aceb94bc928025b063f424816b42df3342c1ad00e86cbd4707ee"
+    },
+    "read_path": "shared_v1",
+    "design_cache_sha256": {
+      "topology3": "89db449c26921d2d3449209546373a53683057acbc6b0e0a021b0ee64f4a0f97"
+    },
+    "design_cache_meta_sha256": {
+      "topology3": "cdcb20d256844a71d659ce77e4e307cd098cfe7303ce68ee220cd0b712bb8573"
+    },
+    "shared_geometry_sha256": {
+      "topology3": "8b612b41c29e99daadf21d27155f0d18152c1b14128345a73ef1587e89c11fda"
+    },
+    "field_loads_sha256": {
+      "topology3": "9dd7ad8c5dfecaa6d72a1f36170b20363c13de2c794410af49956dc82d67d382"
+    },
+    "role_counts": {
+      "topology3": {
+        "A": {
+          "train": 1360,
+          "val": 280,
+          "test": 280,
+          "blocked": 1152
+        },
+        "B": {
+          "train": 1360,
+          "val": 408,
+          "test": 408,
+          "blocked": 896
+        },
+        "C": {
+          "train": 1360,
+          "val": 84,
+          "test": 84,
+          "blocked": 1544
+        }
+      }
+    },
+    "input_dims": {
+      "mesh_node": 15,
+      "beam_element": 18,
+      "plate_element": 9,
+      "mlp_force_input": 33,
+      "ml_table_beam_input": 33
+    }
+  },
+  "code_sha256": "f04830a1c07b0e9db8c28292731bb15717234dd9684fdea820e67be69ccceb36",
+  "git_commit": "not_queried_local_prepare",
+  "source_jobs": [
+    "remote_jobs/three_topology_fe_v2/devv2_ln_global_s17.yaml",
+    "remote_jobs/three_topology_fe_v2/devv2_ln_global_s18.yaml",
+    "remote_jobs/three_topology_fe_v2/devv2_ln_global_s19.yaml",
+    "remote_jobs/three_topology_fe_v2/devv2_ln_v3_s17.yaml",
+    "remote_jobs/three_topology_fe_v2/devv2_ln_v3_s18.yaml",
+    "remote_jobs/three_topology_fe_v2/devv2_ln_v3_s19.yaml"
+  ],
+  "n_tasks": 6,
+  "tasks": [
+    {
+      "worker": "devv2_ln_global_s17",
+      "topology": "topology3",
+      "run": "hgt_global_seed20261117",
+      "model": "hgt_global",
+      "seed": "20261117",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_ln_global_s17",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_ln_global_s17.yaml",
+      "job_file_sha256": "9d2cd5371b359b8776f3833874a77e3cc8c6521c8c4a970c8b5bbd454b5c3c00",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "28bcff45bafb02f706966f48202083abbf989858e25ec477b4f8090ba21ce443"
+    },
+    {
+      "worker": "devv2_ln_global_s18",
+      "topology": "topology3",
+      "run": "hgt_global_seed20261118",
+      "model": "hgt_global",
+      "seed": "20261118",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_ln_global_s18",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_ln_global_s18.yaml",
+      "job_file_sha256": "8dc2effa0ae3505e98de329670784db6eaa2ef799052f725c2a33650f294be31",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "2d11fa384635b9f6eec5c32630204d27eed5f72feab7ecd7e94c30898d152fdf"
+    },
+    {
+      "worker": "devv2_ln_global_s19",
+      "topology": "topology3",
+      "run": "hgt_global_seed20261119",
+      "model": "hgt_global",
+      "seed": "20261119",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_ln_global_s19",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_ln_global_s19.yaml",
+      "job_file_sha256": "07c141374244b1aff126bd8d170f9cc9263100a59f2535212f4ed4c2d2c41711",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "f096d10e3f29fc07b82d8417a72be2d60f19351432844299cfadb4f02f16e4f8"
+    },
+    {
+      "worker": "devv2_ln_v3_s17",
+      "topology": "topology3",
+      "run": "hgt_ctx_entity_seed20261117",
+      "model": "hgt_ctx_entity",
+      "seed": "20261117",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_ln_v3_s17",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_ln_v3_s17.yaml",
+      "job_file_sha256": "59047c9853e90ecd2bd581adbb269dab4778df862a5d9c2232312cd7d94221f0",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "5ea8e530c1129fc6e5acc2a1e1b89a6aea6f9e53d9729e8d0f208e3405145028"
+    },
+    {
+      "worker": "devv2_ln_v3_s18",
+      "topology": "topology3",
+      "run": "hgt_ctx_entity_seed20261118",
+      "model": "hgt_ctx_entity",
+      "seed": "20261118",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_ln_v3_s18",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_ln_v3_s18.yaml",
+      "job_file_sha256": "53b5ed3770715ba18f89be875b6fff099f4f7331c22ad9b1e1ca2a66df28ac26",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "f688db902b69acc1303073391ee453039630c7e8fc36cd39bc1b77b16f018448"
+    },
+    {
+      "worker": "devv2_ln_v3_s19",
+      "topology": "topology3",
+      "run": "hgt_ctx_entity_seed20261119",
+      "model": "hgt_ctx_entity",
+      "seed": "20261119",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_ln_v3_s19",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_ln_v3_s19.yaml",
+      "job_file_sha256": "4fa881d99926bc3fff91f89ad3a6b2389a9952307ffac5fcfb6f8ce2b525f96b",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "f1017d4dfc92b70c63d8be98dd2a063e2208cc6f91b57f0bfddb1b72114b8bd0"
+    }
+  ],
+  "created_at": "2026-12-02T14:38:32Z"
+}

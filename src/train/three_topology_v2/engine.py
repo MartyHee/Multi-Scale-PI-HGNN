@@ -181,7 +181,7 @@ def _shuffle_order(n: int, seed: int, epoch: int) -> List[int]:
 # ---------------------------------------------------------------------------
 def validate(model, dataset, stats, batch_size: int, device: torch.device,
              max_batches: Optional[int] = None, collect_predictions: bool = False,
-             timing: bool = False):
+             timing: bool = False, collect_errors: bool = False):
     from src.data.three_topology_v2 import stats as stats_mod
     model.eval()
     acc = MetricsAccumulator()
@@ -189,8 +189,13 @@ def validate(model, dataset, stats, batch_size: int, device: torch.device,
     force_inv = lambda t: stats_mod.inverse_transform_force(t, stats)
     n_batches = 0
     exported: List[Dict] = []
+    errors: List[Dict] = []
     data_sec = 0.0
     forward_sec = 0.0
+    std_disp_vec = [float(c["effective_std"]) for c in stats["columns"]["y_disp"]]
+    std_force_vec = [float(c["effective_std"]) for c in stats["columns"]["y_force"]]
+    disp_meta = [(c["name"], c["unit"]) for c in stats["columns"]["y_disp"]]
+    force_meta = [(c["name"], c["unit"]) for c in stats["columns"]["y_force"]]
     with torch.no_grad():
         for s in range(0, len(dataset), batch_size):
             if max_batches is not None and n_batches >= max_batches:
@@ -214,12 +219,41 @@ def validate(model, dataset, stats, batch_size: int, device: torch.device,
             pf = force_inv(pred_force).cpu().numpy()
             td = disp_inv(batch["mesh_node"].y_disp).cpu().numpy()
             tf = force_inv(batch["beam_element"].y_force).cpu().numpy()
-            gd = batch["mesh_node"].batch.cpu().numpy()
-            gb = batch["beam_element"].batch.cpu().numpy()
+            gd0 = batch["mesh_node"].batch.cpu().numpy()
+            gb0 = batch["beam_element"].batch.cpu().numpy()
             topo = batch.topology_code.view(-1).cpu().numpy()
             # make graph ids unique across batches (sequential offset = s)
-            gd = gd + s; gb = gb + s
+            gd = gd0 + s; gb = gb0 + s
             acc.update(pd, td, gd, topo[gd - s], pf, tf, gb, topo[gb - s])
+            if collect_errors:
+                mp0, bp0 = batch["mesh_node"].ptr.tolist(), batch["beam_element"].ptr.tolist()
+                for k, sid in enumerate(ids):
+                    d0, d1 = mp0[k], mp0[k + 1]
+                    b0, b1 = bp0[k], bp0[k + 1]
+                    dd = pd[d0:d1] - td[d0:d1]
+                    ff = pf[b0:b1] - tf[b0:b1]
+                    n_d, n_b = d1 - d0, b1 - b0
+                    abs_d = np.abs(dd).sum(axis=0)
+                    sq_d = (dd ** 2).sum(axis=0)
+                    abs_f = np.abs(ff).sum(axis=0)
+                    sq_f = (ff ** 2).sum(axis=0)
+                    norm_d = (sq_d / max(n_d, 1)) / (np.asarray(std_disp_vec) ** 2)
+                    norm_f = (sq_f / max(n_b, 1)) / (np.asarray(std_force_vec) ** 2)
+                    sel = 0.5 * (float(norm_d.mean()) + float(norm_f.mean()))
+                    for j, (name, unit) in enumerate(disp_meta):
+                        errors.append({"sample_id": sid, "task": "disp",
+                                       "component_index": j, "component": name, "unit": unit,
+                                       "n_entities": int(n_d), "abs_err_sum": float(abs_d[j]),
+                                       "sq_err_sum": float(sq_d[j]),
+                                       "norm_mse": float(norm_d[j]),
+                                       "sample_selection": sel})
+                    for j, (name, unit) in enumerate(force_meta):
+                        errors.append({"sample_id": sid, "task": "force",
+                                       "component_index": j, "component": name, "unit": unit,
+                                       "n_entities": int(n_b), "abs_err_sum": float(abs_f[j]),
+                                       "sq_err_sum": float(sq_f[j]),
+                                       "norm_mse": float(norm_f[j]),
+                                       "sample_selection": sel})
             if collect_predictions:
                 mp, bp = batch["mesh_node"].ptr.tolist(), batch["beam_element"].ptr.tolist()
                 node_counts = [mp[k + 1] - mp[k] for k in range(len(ids))]
@@ -237,7 +271,7 @@ def validate(model, dataset, stats, batch_size: int, device: torch.device,
                                          if n_batches else None),
             "timing": {"data_sec": data_sec, "forward_sec": forward_sec}
                       if timing else None,
-            "exported": exported}
+            "exported": exported, "errors": errors}
 
 
 # ---------------------------------------------------------------------------
@@ -276,11 +310,18 @@ def build_identity(model_name, seed, stats, cfg, train_ids, val_ids,
 def check_resume_compat(ck_identity: Dict, new_identity: Dict,
                         allowed: set = IDENTITY_ALLOWED_RESUME_CHANGES) -> Dict:
     diffs = {}
-    for k, v in new_identity.items():
+    # Historical BN checkpoints predate the explicit decoder_norm field; treat
+    # a missing value as the historical default ("batch").  A real BN<->LN
+    # switch still differs because the present side says "layer".
+    old = dict(ck_identity or {})
+    new = dict(new_identity or {})
+    old.setdefault("decoder_norm", "batch")
+    new.setdefault("decoder_norm", "batch")
+    for k, v in new.items():
         if k in allowed:
             continue
-        if ck_identity.get(k) != v:
-            diffs[k] = {"checkpoint": ck_identity.get(k), "requested": v}
+        if old.get(k) != v:
+            diffs[k] = {"checkpoint": old.get(k), "requested": v}
     return {"ok": not diffs, "diffs": diffs, "allowed_changes": sorted(allowed)}
 
 
@@ -478,9 +519,11 @@ def train_fold(model_name: str, model, train_ds, val_ds, stats, cfg: Dict[str, A
     best_ck = torch.load(best_path, map_location="cpu", weights_only=False)
     model.load_state_dict(best_ck["model_state"]); model.to(device)
     t_inf0 = time.time()
-    final = (validate(model, val_ds, stats, val_bs, device, collect_predictions=True)
+    final = (validate(model, val_ds, stats, val_bs, device,
+                      collect_predictions=True, collect_errors=True)
              if val_evaluator is None else
-             val_evaluator(model, val_bs, device, collect_predictions=True))
+             val_evaluator(model, val_bs, device, collect_predictions=True,
+                           collect_errors=True))
     t_inf1 = time.time()
     # Legacy JSON runs keep the combined file.  New NPZ runs write only the
     # three per-slice NPZ+meta files (the combined file duplicated them).

@@ -31,16 +31,20 @@ fi
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE"/{manifests,configs,processed,code,summary}
+mkdir -p "$STAGE"/{manifests,configs,processed,code,summary,batch}
 
 cp "$MANIFEST" "$STAGE/manifests/batch_manifest.json"
 cp -a "$PROJECT_ROOT/remote_jobs/three_topology_fe_v2" "$STAGE/manifests/jobs"
-cp -a "$PROJECT_ROOT/configs/three_topology_fe_v2" "$STAGE/configs/"
-cp -a "$PROCESSED_ROOT/splits" "$STAGE/processed/"
-cp -a "$PROCESSED_ROOT/stats" "$STAGE/processed/"
-cp "$PROJECT_ROOT/configs/three_topology_fe_v2/feature_schema.json" "$STAGE/configs/" 2>/dev/null || true
-git -C "$PROJECT_ROOT" rev-parse HEAD > "$STAGE/code/CODE_VERSION.txt" 2>/dev/null || echo unknown > "$STAGE/code/CODE_VERSION.txt"
-git -C "$PROJECT_ROOT" status --porcelain >> "$STAGE/code/CODE_VERSION.txt" 2>/dev/null || true
+# Copy the effective protocol/ledger/split/stats/config/schema named by the
+# frozen manifest, and verify each hash before archiving.  This is deliberately
+# not a copy of the old default splits/stats directories.
+"$PYTHON" -B "$THREE_TOPO_HERE/_collect_inputs.py"   --manifest "$MANIFEST" --stage "$STAGE"   --processed-root "$PROCESSED_ROOT" --project-root "$PROJECT_ROOT" || exit 2
+if [ "${THREE_TOPO_SKIP_GIT:-0}" = "1" ]; then
+  echo "not_queried_local_collect" > "$STAGE/code/CODE_VERSION.txt"
+else
+  git -C "$PROJECT_ROOT" rev-parse HEAD > "$STAGE/code/CODE_VERSION.txt" 2>/dev/null || echo unknown > "$STAGE/code/CODE_VERSION.txt"
+  git -C "$PROJECT_ROOT" status --porcelain >> "$STAGE/code/CODE_VERSION.txt" 2>/dev/null || true
+fi
 "$PYTHON" - <<'PY' > "$STAGE/code/ENV.txt" 2>&1 || true
 import sys, torch, torch_geometric, numpy, sklearn
 print("python", sys.version.split()[0]); print("torch", torch.__version__, "cuda", torch.version.cuda)

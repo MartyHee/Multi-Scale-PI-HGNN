@@ -1,0 +1,14 @@
+# Prepared 2026-12-02; T3 dev_v2/split1 stage-1 decoder BN->LN, one task.
+# Batch max 6 concurrent GPUs; all six tasks may run in one wave.
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh devv2_ln_v3_s19.yaml
+job_name: devv2_ln_v3_s19
+batch_id: fv2_t3_dev_v2_split1_stage1_ln_20261202_01
+mode: formal
+train_config: configs/three_topology_fe_v2/dev_v2_split1_ln.yaml
+description: "hgt_ctx_entity topology3 seed 20261119; decoder_norm=layer"
+tasks:
+  - topology: topology3
+    model: hgt_ctx_entity
+    seeds: [20261119]
+    device: gpu
+    worker: devv2_ln_v3_s19

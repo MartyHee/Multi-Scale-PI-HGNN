@@ -104,6 +104,7 @@ class HGTBaseline(nn.Module):
         use_layer_norm: bool = True,
         decoder_hidden_dims: Optional[List[int]] = None,
         init_seed: Optional[int] = None,
+        decoder_norm: str = "batch",
     ):
         super().__init__()
         _rng_state = torch.get_rng_state() if init_seed is not None else None
@@ -115,11 +116,14 @@ class HGTBaseline(nn.Module):
                 f"hidden_dim ({hidden_dim}) must be divisible by heads ({heads})"
             )
 
+        if decoder_norm not in ("batch", "layer", "none"):
+            raise ValueError(f"unknown decoder_norm {decoder_norm!r}")
         self.hidden_dim = hidden_dim
         self.dropout = dropout
         self.num_layers = num_layers
         self.heads = heads
         self.use_layer_norm = use_layer_norm
+        self.decoder_norm = str(decoder_norm)
 
         # ---- Type-specific input projections ----
         self.mesh_encoder = nn.Linear(mesh_feat_dim, hidden_dim)
@@ -161,6 +165,7 @@ class HGTBaseline(nn.Module):
             dropout=dropout,
             activation=activation,
             use_batch_norm=True,
+            norm=self.decoder_norm,
         )
         self.force_decoder = MLPHead(
             input_dim=hidden_dim,
@@ -169,6 +174,7 @@ class HGTBaseline(nn.Module):
             dropout=dropout,
             activation=activation,
             use_batch_norm=True,
+            norm=self.decoder_norm,
         )
 
         # Optional reproducible shared initialisation.  Building a reference
@@ -186,6 +192,7 @@ class HGTBaseline(nn.Module):
                     num_layers=num_layers, heads=heads, dropout=dropout,
                     activation=activation, use_layer_norm=use_layer_norm,
                     decoder_hidden_dims=decoder_hidden_dims, init_seed=None,
+                    decoder_norm=self.decoder_norm,
                 )
             self.load_state_dict(ref.state_dict())
             torch.set_rng_state(_rng_state)

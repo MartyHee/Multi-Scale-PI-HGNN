@@ -28,14 +28,14 @@ class MultiSliceEvaluator:
         self.last_per_slice: Dict[str, Dict[str, Any]] = {}
 
     def __call__(self, model, batch_size: int, device, collect_predictions: bool = False,
-                 timing: bool = False):
+                 timing: bool = False, collect_errors: bool = False):
         results = []
         self.last_per_slice = {}
         for name, ds in self.slices:
             r = engine.validate(model, ds, self.stats, batch_size, device,
                                 max_batches=self.max_batches,
                                 collect_predictions=collect_predictions,
-                                timing=timing)
+                                timing=timing, collect_errors=collect_errors)
             results.append((name, r))
             self.last_per_slice[name] = r
         vals = [r["selection_metric"] for _, r in results
@@ -60,6 +60,8 @@ class MultiSliceEvaluator:
             } if timing else None),
             "metrics": {"slice_metrics": {name: r["metrics"] for name, r in results}},
             "exported": [x for _, r in results for x in r.get("exported", [])],
+            "errors": [dict(x, slice=name) for name, r in results
+                       for x in r.get("errors", [])],
         }
         self.last = out
         return out
@@ -110,4 +112,43 @@ class MultiSliceEvaluator:
         }
         (out / "slice_metrics.json").write_text(
             json.dumps(agg, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Compact per-sample/component error table from the same final best
+        # validation pass; no second forward and no target arrays.
+        error_rows = [dict(x, slice=name) for name, r in self.last_per_slice.items()
+                      for x in r.get("errors", [])]
+        if error_rows:
+            import csv
+            best_sha = run_label.split(":")[-1]
+            stats_sha = self.stats.get("_file_sha256", "")
+            path = out / "val_component_errors.csv"
+            fields = ["sample_id", "slice", "task", "component_index", "component",
+                      "unit", "n_entities", "abs_err_sum", "sq_err_sum", "norm_mse",
+                      "sample_selection", "best_sha256", "stats_sha256"]
+            with path.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=fields)
+                w.writeheader()
+                for row in error_rows:
+                    row = dict(row)
+                    row["best_sha256"] = best_sha
+                    row["stats_sha256"] = stats_sha
+                    w.writerow({k: row.get(k) for k in fields})
+            meta = {
+                "schema": "qt-fe-v2-val-component-errors-v1",
+                "best_sha256": best_sha, "stats_sha256": stats_sha,
+                "n_rows": len(error_rows),
+                "component_order": {
+                    "disp": [{"index": i, "component": c["name"], "unit": c["unit"]}
+                             for i, c in enumerate(self.stats["columns"]["y_disp"])],
+                    "force": [{"index": i, "component": c["name"], "unit": c["unit"]}
+                              for i, c in enumerate(self.stats["columns"]["y_force"])],
+                },
+                "aggregation": {
+                    "entity_normalized_mse": "sq_err_sum / n_entities / train_std^2",
+                    "sample_selection": "0.5 * (mean_6_disp_norm_mse + mean_12_force_norm_mse)",
+                    "group_mse": "mean over samples in the group (graph-equal); do not average per-graph RMSE",
+                    "slice_selection": "equal mean of task means; total = equal mean of design/load/joint slices",
+                },
+            }
+            (out / "val_component_errors.meta.json").write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         return agg

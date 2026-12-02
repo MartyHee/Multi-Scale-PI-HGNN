@@ -315,7 +315,8 @@ def _cache_hashes(topology: str) -> dict:
     }
 
 
-def _identity_extra(topology: str, model_name: str, seed: int) -> dict:
+def _identity_extra(topology: str, model_name: str, seed: int,
+                    decoder_norm: str = "batch") -> dict:
     active = _active_or_default()
     base = paths.PROCESSED_ROOT
     init_from_seed = model_name in schema.INIT_FROM_RUN_SEED
@@ -326,9 +327,15 @@ def _identity_extra(topology: str, model_name: str, seed: int) -> dict:
         "split_manifest_sha256": sha_raw(base / active["split_manifest_file"]),
         "feature_schema_sha256": sha_lf(paths.FEATURE_SCHEMA),
         "topology": topology,
+        "decoder_norm": str(decoder_norm),
         "init_policy": "run_seed" if init_from_seed else "module_default",
         "init_seed": int(seed) if init_from_seed else None,
     }
+    if str(decoder_norm) != "batch":
+        out["decoder_norm_meta"] = {
+            "eps": 1e-5, "affine": True,
+            "bn_momentum": None, "bn_track_running_stats": None,
+        }
     if active["id"] != "protocol_v1":
         # New protocol versions carry explicit file locations in the identity;
         # protocol_v1 keeps its historical identity shape for old resume checks.
@@ -422,6 +429,23 @@ def predict_ml(name, model, X):
     return model.predict(X) if name == "ridge" else np.stack([m.predict(X) for m in model], axis=1)
 
 
+def _write_sample_meta(out_dir: Path, idx, prot: dict, val: dict, topology: str) -> None:
+    """Non-feature metadata for the compact per-sample error table."""
+    import csv
+    path = Path(out_dir) / "val_sample_meta.csv"
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["sample_id", "slice", "design_id", "field_id", "load_family",
+                    "role_A", "role_B", "role_C"])
+        for slice_name, ids in val.items():
+            for sid in ids:
+                r = idx.row(sid)
+                fm = idx.field_meta(topology, r["field_id"])
+                roles = prot["roles"][sid]
+                w.writerow([sid, slice_name, r["design_id"], r["field_id"],
+                            fm.get("family"), roles["A"], roles["B"], roles["C"]])
+
+
 def _run_gradient(args, cfg, cfg_path, task, out_dir, train_ids, val, st, idx,
                   max_val_batches, resume_from):
     model_name = task["model"]
@@ -444,11 +468,12 @@ def _run_gradient(args, cfg, cfg_path, task, out_dir, train_ids, val, st, idx,
     pred_fmt = str(cfg["training"].get("predictions_format", "json"))
     evaluator = MultiSliceEvaluator(list(val_ds.items()), st, max_batches=max_val_batches,
                                     predictions_format=pred_fmt)
+    decoder_norm = str(local["models"][model_name].get("decoder_norm", "batch"))
     identity = engine.build_identity(
         model_name, seed, st, local, train_ids,
         [s for ids in val.values() for s in ids], _data_hashes(idx),
         _active_or_default()["id"], task["topology"],
-        extra=_identity_extra(task["topology"], model_name, seed))
+        extra=_identity_extra(task["topology"], model_name, seed, decoder_norm))
     log = engine.train_fold(model_name, model, tr, SliceBundle(val_ds.values()), st, local,
                             out_dir, identity, resume_from=resume_from,
                             val_evaluator=evaluator)
@@ -458,6 +483,7 @@ def _run_gradient(args, cfg, cfg_path, task, out_dir, train_ids, val, st, idx,
     if log.get("final_eval_checkpoint_sha256") != best_sha:
         raise RuntimeError("final evaluation did not come from the best checkpoint")
     agg = evaluator.write_slice_artifacts(out_dir, run_label=f"best:{best_sha}")
+    _write_sample_meta(out_dir, idx, _protocol(), val, task["topology"])
     if abs(agg["selection_metric_equal_mean"] - evaluator.last["selection_metric"]) > 1e-12:
         raise RuntimeError("per-slice equal-mean selection != evaluator selection")
     log["slice_selection"] = evaluator.last["slice_selection"]
