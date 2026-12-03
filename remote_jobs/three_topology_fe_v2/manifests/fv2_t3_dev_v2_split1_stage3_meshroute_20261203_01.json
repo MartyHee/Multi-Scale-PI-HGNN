@@ -1,0 +1,138 @@
+{
+  "schema": "qt-fe-v2-batch-manifest-v1",
+  "batch_id": "fv2_t3_dev_v2_split1_stage3_meshroute_20261203_01",
+  "train_config": "configs/three_topology_fe_v2/dev_v2_split1_meshroute.yaml",
+  "train_config_sha256": "2cbc98dbae6416bf1d69f19a0af8f1d81f8fe138603a2fb3dd2244a9a3b5f5f5",
+  "training_effective": {
+    "epochs": 200,
+    "batch_size": 4,
+    "val_batch_size": 4,
+    "lr": 0.001,
+    "weight_decay": 0.0,
+    "early_stopping_patience": 15,
+    "min_delta": 0.0,
+    "grad_clip": 5.0,
+    "max_train_batches_per_epoch": null,
+    "selection_metric": "three_slice_graph_equal_task_equal_component_equal_normalized_mse",
+    "physics_loss_weight": 0.0
+  },
+  "allow_truncation": false,
+  "formal_training_authorized": false,
+  "input_identity": {
+    "protocol_id": "dev_v2_split1",
+    "protocol_file": "dev_v2_split1/protocol.json",
+    "role_ledger_file": "dev_v2_split1/role_ledger.csv",
+    "split_manifest_file": "dev_v2_split1/split_manifest.json",
+    "stats_dir": "dev_v2_split1/stats",
+    "samples_jsonl_sha256": "966d04722ed6e760b1e842b45f5cbddb490c2cad1d006da7b0ea86089e410d39",
+    "dataset_manifest_sha256": "0612fa1847d11d190d99d638f7c44bb2d4ecdc554c4c3074fc162b208b3851a8",
+    "feature_schema_sha256": "97dd2c589b046bd1c7e148bcd38fcf923f0be5d2c68c0d04887f82a90787cda3",
+    "protocol_sha256": "57e4b7aa69df92fee7c414c5cfcd13a663e6cd3fabceecc720d585de64d45481",
+    "role_ledger_sha256": "1b8ed02a9a9e7ca24656e5f87ebb1dc6512c4825cf863f638909248c20bc524a",
+    "split_manifest_sha256": "f04ab57a727fb8a3a976cedd79805caf2e7d650f97c5d76a50d1b1e43286d266",
+    "stats_sha256": {
+      "topology3": "0e026f6523b0aceb94bc928025b063f424816b42df3342c1ad00e86cbd4707ee"
+    },
+    "read_path": "shared_v1",
+    "design_cache_sha256": {
+      "topology3": "89db449c26921d2d3449209546373a53683057acbc6b0e0a021b0ee64f4a0f97"
+    },
+    "design_cache_meta_sha256": {
+      "topology3": "cdcb20d256844a71d659ce77e4e307cd098cfe7303ce68ee220cd0b712bb8573"
+    },
+    "shared_geometry_sha256": {
+      "topology3": "8b612b41c29e99daadf21d27155f0d18152c1b14128345a73ef1587e89c11fda"
+    },
+    "field_loads_sha256": {
+      "topology3": "9dd7ad8c5dfecaa6d72a1f36170b20363c13de2c794410af49956dc82d67d382"
+    },
+    "role_counts": {
+      "topology3": {
+        "A": {
+          "train": 1360,
+          "val": 280,
+          "test": 280,
+          "blocked": 1152
+        },
+        "B": {
+          "train": 1360,
+          "val": 408,
+          "test": 408,
+          "blocked": 896
+        },
+        "C": {
+          "train": 1360,
+          "val": 84,
+          "test": 84,
+          "blocked": 1544
+        }
+      }
+    },
+    "input_dims": {
+      "mesh_node": 15,
+      "beam_element": 18,
+      "plate_element": 9,
+      "mlp_force_input": 33,
+      "ml_table_beam_input": 33
+    }
+  },
+  "code_sha256": "a244cec09c04da7c1236307d8e91a5e4b157c6b55969b0ea690b807561324655",
+  "git_commit": "2931c27491feb54dc35b8cc23acc45153695c217",
+  "source_jobs": [
+    "remote_jobs/three_topology_fe_v2/devv2_meshroute_s17.yaml",
+    "remote_jobs/three_topology_fe_v2/devv2_meshroute_s18.yaml",
+    "remote_jobs/three_topology_fe_v2/devv2_meshroute_s19.yaml"
+  ],
+  "n_tasks": 3,
+  "tasks": [
+    {
+      "worker": "devv2_meshroute_s17",
+      "topology": "topology3",
+      "run": "v3_load_region_mesh_seed20261117",
+      "model": "v3_load_region_mesh",
+      "seed": "20261117",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_meshroute_s17",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_meshroute_s17.yaml",
+      "job_file_sha256": "178585f82d299e1e099d882aa551248df2fa33fff8866f8b33a37a8b2ba323df",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "5793f18cf734cc667cd4b0bd964918df766ac18a62e6db3e9a742836e237ed70"
+    },
+    {
+      "worker": "devv2_meshroute_s18",
+      "topology": "topology3",
+      "run": "v3_load_region_mesh_seed20261118",
+      "model": "v3_load_region_mesh",
+      "seed": "20261118",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_meshroute_s18",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_meshroute_s18.yaml",
+      "job_file_sha256": "1b9a9c425fa9d4e6494deee7eca85951e4b6e5909c7760fa59cab521370f3292",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "e075c1ad3f132b93361427fbb105054f08d3565adb7e31fc5d2f25de2aa97c98"
+    },
+    {
+      "worker": "devv2_meshroute_s19",
+      "topology": "topology3",
+      "run": "v3_load_region_mesh_seed20261119",
+      "model": "v3_load_region_mesh",
+      "seed": "20261119",
+      "device": "gpu",
+      "kind": "gradient",
+      "job_name": "devv2_meshroute_s19",
+      "job_file": "remote_jobs/three_topology_fe_v2/devv2_meshroute_s19.yaml",
+      "job_file_sha256": "2e430db04663c57a4e81538d700e8a68678de7ca099b052f65b370f2e5e8643f",
+      "epochs": 200,
+      "max_batches": null,
+      "resume_from": null,
+      "model_config_sha256": "c2dbd73328955aaa1dff84099dc265adb1639c1cc5b896fd0ad1460c068cf11c"
+    }
+  ],
+  "created_at": "2026-12-03T12:09:10Z"
+}

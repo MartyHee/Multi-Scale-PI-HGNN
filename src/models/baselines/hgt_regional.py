@@ -93,6 +93,7 @@ class RegionalContext(nn.Module):
         membership_seed: int = 20261130,
         load_mode: str = "off",
         load_init_seed: Optional[int] = None,
+        load_injection_target: str = "all",
     ):
         super().__init__()
         if variant not in self.VARIANTS:
@@ -113,6 +114,12 @@ class RegionalContext(nn.Module):
         self.load_mode = str(load_mode)
         if self.load_mode not in ("off", "region", "global"):
             raise ValueError(f"unknown load_mode {self.load_mode!r}; options off/region/global")
+        self.load_injection_target = str(load_injection_target)
+        if self.load_injection_target not in ("all", "mesh"):
+            raise ValueError(
+                f"unknown load_injection_target {self.load_injection_target!r}; options all/mesh")
+        if self.load_mode == "off" and self.load_injection_target != "all":
+            raise ValueError("load_mode=off requires load_injection_target='all'")
         self.load_init_seed = None if load_init_seed is None else int(load_init_seed)
         if self.load_mode != "off" and self.load_init_seed is None:
             raise ValueError("load_mode != off requires load_init_seed")
@@ -164,6 +171,10 @@ class RegionalContext(nn.Module):
                 self.load_proj = nn.Linear(hidden_dim, hidden_dim)
             self.alpha = nn.Parameter(torch.zeros(1))
             self.last_load_stats = None
+        # Lightweight, detached diagnostics for the load branch.  Disabled by
+        # default; the training engine starts/consumes them per epoch/split.
+        self.collect_load_diagnostics = False
+        self._load_diag = None
 
     # ------------------------------------------------------------------
     # Input-only summary descriptor
@@ -307,6 +318,94 @@ class RegionalContext(nn.Module):
                 self._pool_load_tokens(l[m0:m1], region["A_m"], self.load_mode)))
         return torch.stack(outs, dim=0)
 
+    # ------------------------------------------------------------------
+    # Lightweight load-branch diagnostics (no activation storage)
+    # ------------------------------------------------------------------
+    def start_load_diagnostics(self) -> bool:
+        if self.load_mode == "off":
+            return False
+        self._load_diag = {"n_forwards": 0, "layers": {}}
+        self.collect_load_diagnostics = True
+        return True
+
+    def note_load_forward(self) -> None:
+        if self.collect_load_diagnostics and self._load_diag is not None:
+            self._load_diag["n_forwards"] += 1
+
+    def _diag_layer(self, layer_idx: int):
+        if self._load_diag is None:
+            return None
+        return self._load_diag["layers"].setdefault(int(layer_idx), {
+            "n_graphs": 0, "n_tokens": 0,
+            "alpha_sum": 0.0, "supp_norm_sum": 0.0, "base_norm_sum": 0.0,
+            "supp_rel_sum": 0.0, "base_near_zero": 0,
+            "rel_context_sum": {"m": 0.0, "b": 0.0, "p": 0.0},
+            "rel_context_n": {"m": 0, "b": 0, "p": 0},
+            "actual_context_sum": {"m": 0.0, "b": 0.0, "p": 0.0},
+            "actual_context_n": {"m": 0, "b": 0, "p": 0},
+        })
+
+    def _diag_add_layer(self, layer_idx: int, alpha: torch.Tensor,
+                        supp: torch.Tensor, base: torch.Tensor) -> None:
+        acc = self._diag_layer(layer_idx)
+        if acc is None:
+            return
+        supp_norm = supp.detach().norm(dim=1)
+        base_norm = base.detach().norm(dim=1)
+        n = int(supp_norm.numel())
+        if n == 0:
+            return
+        acc["n_graphs"] += 1
+        acc["n_tokens"] += n
+        acc["alpha_sum"] += float(alpha.detach())
+        acc["supp_norm_sum"] += float(supp_norm.sum())
+        acc["base_norm_sum"] += float(base_norm.sum())
+        acc["supp_rel_sum"] += float((supp_norm / base_norm.clamp_min(1e-12)).sum())
+        acc["base_near_zero"] += int((base_norm < 1e-6).sum())
+
+    def _diag_add_context_change(self, layer_idx: int, key: str,
+                                 rel: float, actual_rel: float) -> None:
+        acc = self._diag_layer(layer_idx)
+        if acc is None:
+            return
+        acc["rel_context_sum"][key] += float(rel)
+        acc["rel_context_n"][key] += 1
+        acc["actual_context_sum"][key] += float(actual_rel)
+        acc["actual_context_n"][key] += 1
+
+    def consume_load_diagnostics(self) -> Optional[Dict]:
+        self.collect_load_diagnostics = False
+        diag = self._load_diag
+        self._load_diag = None
+        if diag is None:
+            return None
+        layers = []
+        for idx in sorted(diag["layers"]):
+            acc = diag["layers"][idx]
+            n_graphs, n_tokens = acc["n_graphs"], acc["n_tokens"]
+            if n_graphs == 0 or n_tokens == 0:
+                continue
+            rel_context, actual_context = {}, {}
+            for key, name in (("m", "mesh"), ("b", "beam"), ("p", "plate")):
+                cnt = acc["rel_context_n"][key]
+                rel_context[name] = (acc["rel_context_sum"][key] / cnt) if cnt else None
+                acnt = acc["actual_context_n"][key]
+                actual_context[name] = (acc["actual_context_sum"][key] / acnt) if acnt else None
+            layers.append({
+                "layer": int(idx),
+                "n_graphs": n_graphs,
+                "n_tokens": n_tokens,
+                "alpha": acc["alpha_sum"] / n_graphs,
+                "mean_supp_norm": acc["supp_norm_sum"] / n_tokens,
+                "mean_base_norm": acc["base_norm_sum"] / n_tokens,
+                "mean_supp_relative_norm": acc["supp_rel_sum"] / n_tokens,
+                "base_near_zero_tokens": acc["base_near_zero"],
+                "base_near_zero_fraction": acc["base_near_zero"] / n_tokens,
+                "mean_direct_context_relative_change": rel_context,
+                "mean_actual_direct_context_relative_change": actual_context,
+            })
+        return {"n_forwards": diag["n_forwards"], "layers": layers}
+
     def _membership_perm(self, n: int, device: torch.device) -> torch.Tensor:
         if n not in self._membership_perm_cache:
             self._membership_perm_cache[n] = derive_membership_permutation(
@@ -425,11 +524,17 @@ class RegionalContext(nn.Module):
             out.append(self.out_proj(v.mean(dim=0)))
         return torch.stack(out, dim=0)
 
+    def _attend(self, qq: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
+                scale: float) -> torch.Tensor:
+        scores = (qq @ k.transpose(0, 1)) / scale
+        attn = F.softmax(scores, dim=1)
+        return self.out_proj(attn @ v)
+
     def _entity_context(
         self, q: torch.Tensor, regions: List[Dict[str, torch.Tensor]],
         h_m: torch.Tensor, h_b: torch.Tensor, h_p: torch.Tensor,
         m_ptr: torch.Tensor, b_ptr: torch.Tensor, p_ptr: torch.Tensor,
-        load_ctx: Optional[torch.Tensor] = None,
+        load_ctx: Optional[torch.Tensor] = None, layer_idx: int = 0,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         outs = {k: [] for k in ("m", "b", "p")}
         scale = math.sqrt(self.hidden_dim)
@@ -442,24 +547,56 @@ class RegionalContext(nn.Module):
                 region,
             )
             qk = q[b:b + 1] + self.anchor_mlp(region["anchors"])
-            rp = self._film(r, qk)
-            if load_ctx is not None:
+            rp_base = self._film(r, qk)
+            supp = None
+            k_base = v_base = None
+            if load_ctx is None:
+                rp_supp = rp_base
+                k_supp = self.key_proj(rp_base)
+                v_supp = self.value_proj(rp_base)
+            else:
                 supp = self.alpha * load_ctx[b]
-                rp = rp + supp
-                rel_norms.append(float(supp.norm() / rp.norm().clamp_min(1e-12)))
-            k = self.key_proj(rp)
-            v = self.value_proj(rp)
+                rp_supp = rp_base + supp
+                rel_norms.append(float(supp.norm() / rp_supp.norm().clamp_min(1e-12)))
+                k_supp = self.key_proj(rp_supp)
+                v_supp = self.value_proj(rp_supp)
+                need_base = (self.load_injection_target == "mesh"
+                             or self.collect_load_diagnostics)
+                if need_base:
+                    k_base = self.key_proj(rp_base)
+                    v_base = self.value_proj(rp_base)
             for key, h, ptr in (("m", h_m, m_ptr), ("b", h_b, b_ptr),
                                 ("p", h_p, p_ptr)):
                 hb = h[int(ptr[b]):int(ptr[b + 1])]
                 qq = self.query_proj(hb)
-                scores = (qq @ k.transpose(0, 1)) / scale
-                attn = F.softmax(scores, dim=1)
-                outs[key].append(self.out_proj(attn @ v))
+                if load_ctx is None:
+                    c = self._attend(qq, k_supp, v_supp, scale)
+                else:
+                    use_supp = (key == "m" or self.load_injection_target == "all")
+                    if use_supp:
+                        c = self._attend(qq, k_supp, v_supp, scale)
+                    else:
+                        c = self._attend(qq, k_base, v_base, scale)
+                    if self.collect_load_diagnostics:
+                        with torch.no_grad():
+                            c_alt = (self._attend(qq.detach(), k_base.detach(),
+                                                  v_base.detach(), scale)
+                                     if use_supp else
+                                     self._attend(qq.detach(), k_supp.detach(),
+                                                  v_supp.detach(), scale))
+                        cd = c.detach()
+                        rel = float((c_alt - cd).norm() / cd.norm().clamp_min(1e-12))
+                        actual_rel = rel if use_supp else 0.0
+                        self._diag_add_context_change(layer_idx, key, rel, actual_rel)
+                outs[key].append(c)
+            if (load_ctx is not None and self.collect_load_diagnostics
+                    and supp is not None and k_base is not None):
+                self._diag_add_layer(layer_idx, self.alpha, supp, rp_base)
         if load_ctx is not None:
             self.last_load_stats = {
                 "alpha": float(self.alpha.detach()),
                 "mean_supplement_relative_norm": float(sum(rel_norms) / max(len(rel_norms), 1)),
+                "load_injection_target": self.load_injection_target,
             }
         return (torch.cat(outs["m"], dim=0),
                 torch.cat(outs["b"], dim=0),
@@ -468,7 +605,7 @@ class RegionalContext(nn.Module):
     def forward_step(
         self, x_dict: Dict[str, torch.Tensor], batch, q: torch.Tensor,
         regions: Optional[List[Dict[str, torch.Tensor]]],
-        load_ctx: Optional[torch.Tensor] = None,
+        load_ctx: Optional[torch.Tensor] = None, layer_idx: int = 0,
     ) -> Dict[str, torch.Tensor]:
         h_m = x_dict["mesh_node"]
         h_b = x_dict["beam_element"]
@@ -507,7 +644,8 @@ class RegionalContext(nn.Module):
             }
 
         c_m, c_b, c_p = self._entity_context(q, regions, h_m, h_b, h_p,
-                                             m_ptr, b_ptr, p_ptr, load_ctx=load_ctx)
+                                             m_ptr, b_ptr, p_ptr, load_ctx=load_ctx,
+                                             layer_idx=layer_idx)
         return {
             "mesh_node": self._fuse(h_m, c_m),
             "beam_element": self._fuse(h_b, c_b),
@@ -526,7 +664,8 @@ class HGTRegionalBaseline(HGTBaseline):
                  num_regions: int = 8, context_init_seed: Optional[int] = None,
                  q_mode: str = "normal", membership_mode: str = "fps",
                  membership_seed: int = 20261130, load_mode: str = "off",
-                 load_init_seed: Optional[int] = None, **kwargs):
+                 load_init_seed: Optional[int] = None,
+                 load_injection_target: str = "all", **kwargs):
         super().__init__(*args, **kwargs)
         self.variant = str(variant)
         self.num_regions = int(num_regions)
@@ -536,6 +675,11 @@ class HGTRegionalBaseline(HGTBaseline):
         self.load_mode = str(load_mode)
         if self.load_mode not in ("off", "region", "global"):
             raise ValueError(f"unknown load_mode {self.load_mode!r}")
+        self.load_injection_target = str(load_injection_target)
+        if self.load_injection_target not in ("all", "mesh"):
+            raise ValueError(f"unknown load_injection_target {self.load_injection_target!r}")
+        if self.load_mode == "off" and self.load_injection_target != "all":
+            raise ValueError("load_mode=off requires load_injection_target='all'")
         if self.load_mode == "off":
             self.load_init_seed = None
         elif load_init_seed is not None:
@@ -561,6 +705,7 @@ class HGTRegionalBaseline(HGTBaseline):
             membership_seed=self.membership_seed,
             load_mode=self.load_mode,
             load_init_seed=self.load_init_seed,
+            load_injection_target=self.load_injection_target,
         )
         if self.context_init_seed is not None:
             with torch.random.fork_rng(devices=[]):
@@ -568,6 +713,12 @@ class HGTRegionalBaseline(HGTBaseline):
                 self.context = RegionalContext(**ctx_kwargs)
         else:
             self.context = RegionalContext(**ctx_kwargs)
+
+    def start_load_diagnostics(self) -> bool:
+        return self.context.start_load_diagnostics()
+
+    def consume_load_diagnostics(self):
+        return self.context.consume_load_diagnostics()
 
     def forward(self, batch):
         x_dict = {
@@ -582,8 +733,9 @@ class HGTRegionalBaseline(HGTBaseline):
         q = self.context.summary_descriptor(batch)
         regions = self.context.build_regions(batch)
         load_ctx = self.context.build_load_tokens(batch, regions)
+        self.context.note_load_forward()
 
-        for conv in self.convs:
+        for layer_idx, conv in enumerate(self.convs):
             x_dict = conv(x_dict, edge_index_dict)
             x_dict = {k: self._activation(v) for k, v in x_dict.items()}
             x_dict = {k: F.dropout(v, p=self.dropout, training=self.training)
@@ -591,7 +743,7 @@ class HGTRegionalBaseline(HGTBaseline):
             if self.use_layer_norm:
                 x_dict = {k: self.layer_norms[k](v) for k, v in x_dict.items()}
             x_dict = self.context.forward_step(x_dict, batch, q, regions,
-                                               load_ctx=load_ctx)
+                                               load_ctx=load_ctx, layer_idx=layer_idx)
 
         return (self.disp_decoder(x_dict["mesh_node"]),
                 self.force_decoder(x_dict["beam_element"]))

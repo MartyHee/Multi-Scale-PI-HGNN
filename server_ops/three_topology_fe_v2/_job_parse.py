@@ -29,7 +29,7 @@ GRADIENT_MODELS = {"mlp", "hgt_global", "hgt", "rgcn", "gcn", "gat", "graphsage"
                    "hgt_global_beam", "hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
                    "hgt_global_region_uniform", "hgt_global_region_entity",
                    "v3_constant_descriptor", "v3_random_membership",
-                   "v3_load_region", "v3_load_global"}
+                   "v3_load_region", "v3_load_global", "v3_load_region_mesh"}
 ML_MODELS = {"ridge", "hist_gb"}
 ALL_MODELS = GRADIENT_MODELS | ML_MODELS
 TOPOLOGIES = {"topology1", "topology2", "topology3"}

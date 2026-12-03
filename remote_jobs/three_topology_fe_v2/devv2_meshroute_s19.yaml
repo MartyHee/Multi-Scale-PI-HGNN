@@ -1,0 +1,14 @@
+# Prepared 2026-12-03; T3 dev_v2/split1 stage-3 mesh-route control, one task.
+# Batch max 3 concurrent GPUs; all three tasks may run in one wave.
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh devv2_meshroute_s19.yaml
+job_name: devv2_meshroute_s19
+batch_id: fv2_t3_dev_v2_split1_stage3_meshroute_20261203_01
+mode: formal
+train_config: configs/three_topology_fe_v2/dev_v2_split1_meshroute.yaml
+description: "v3_load_region_mesh topology3 seed 20261119; region load supplement to mesh K/V only"
+tasks:
+  - topology: topology3
+    model: v3_load_region_mesh
+    seeds: [20261119]
+    device: gpu
+    worker: devv2_meshroute_s19

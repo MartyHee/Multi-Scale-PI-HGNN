@@ -317,6 +317,11 @@ def check_resume_compat(ck_identity: Dict, new_identity: Dict,
     new = dict(new_identity or {})
     old.setdefault("decoder_norm", "batch")
     new.setdefault("decoder_norm", "batch")
+    # Older load-token checkpoints predate the injection-target field; they can
+    # only mean the historical all-target path.  A requested mesh target still
+    # differs and is refused.
+    old.setdefault("load_injection_target", "all")
+    new.setdefault("load_injection_target", "all")
     for k, v in new.items():
         if k in allowed:
             continue
@@ -422,6 +427,48 @@ def train_fold(model_name: str, model, train_ds, val_ds, stats, cfg: Dict[str, A
                         "val_sec", "mem_mb", "order_sha256", "utc"])
         csv_fh.flush(); os.fsync(csv_fh.fileno())
 
+    load_diag_path = out_dir / "load_diagnostics.csv"
+    load_diag_fh = None
+    load_diag_cols = [
+        "epoch", "split", "layer", "n_forwards", "n_graphs", "n_tokens",
+        "alpha", "mean_supp_norm", "mean_base_norm",
+        "mean_supp_relative_norm", "base_near_zero_tokens",
+        "base_near_zero_fraction", "direct_context_rel_mesh",
+        "direct_context_rel_beam", "direct_context_rel_plate",
+        "actual_context_rel_mesh", "actual_context_rel_beam",
+        "actual_context_rel_plate",
+    ]
+
+    def _write_load_diag(epoch: int, split: str, diag) -> None:
+        nonlocal load_diag_fh
+        if not diag or not diag.get("layers"):
+            return
+        if load_diag_fh is None:
+            new = (not load_diag_path.exists()) or load_diag_path.stat().st_size == 0
+            load_diag_fh = load_diag_path.open("a", newline="", encoding="utf-8")
+            if new:
+                w = csv.writer(load_diag_fh); w.writerow(load_diag_cols)
+                load_diag_fh.flush(); os.fsync(load_diag_fh.fileno())
+        w = csv.writer(load_diag_fh)
+        for layer in diag["layers"]:
+            rel = layer.get("mean_direct_context_relative_change") or {}
+            arel = layer.get("mean_actual_direct_context_relative_change") or {}
+            w.writerow([
+                epoch, split, layer["layer"], diag.get("n_forwards"),
+                layer["n_graphs"], layer["n_tokens"], f"{layer['alpha']:.8g}",
+                f"{layer['mean_supp_norm']:.8g}", f"{layer['mean_base_norm']:.8g}",
+                f"{layer['mean_supp_relative_norm']:.8g}",
+                layer["base_near_zero_tokens"],
+                f"{layer['base_near_zero_fraction']:.8g}",
+                "" if rel.get("mesh") is None else f"{rel['mesh']:.8g}",
+                "" if rel.get("beam") is None else f"{rel['beam']:.8g}",
+                "" if rel.get("plate") is None else f"{rel['plate']:.8g}",
+                "" if arel.get("mesh") is None else f"{arel['mesh']:.8g}",
+                "" if arel.get("beam") is None else f"{arel['beam']:.8g}",
+                "" if arel.get("plate") is None else f"{arel['plate']:.8g}",
+            ])
+        load_diag_fh.flush(); os.fsync(load_diag_fh.fileno())
+
     t_train0 = time.time()
     completed_epochs = start_epoch
     first_step_checked = False
@@ -430,6 +477,8 @@ def train_fold(model_name: str, model, train_ds, val_ds, stats, cfg: Dict[str, A
         for epoch in range(start_epoch, epochs):
             t_ep0 = time.time()
             model.train()
+            if hasattr(model, "start_load_diagnostics"):
+                model.start_load_diagnostics()
             order = _shuffle_order(len(train_ds), seed, epoch)
             ep_loss = 0.0; ep_batches = 0; ep_nonzero_grad = 0
             for b in range(0, len(order), bs):
@@ -462,10 +511,16 @@ def train_fold(model_name: str, model, train_ds, val_ds, stats, cfg: Dict[str, A
                     first_step_checked = True
                 ep_loss += float(loss.item()); ep_batches += 1
 
+            train_load_diag = (model.consume_load_diagnostics()
+                               if hasattr(model, "consume_load_diagnostics") else None)
             t_val0 = time.time()
+            if hasattr(model, "start_load_diagnostics"):
+                model.start_load_diagnostics()
             val = (validate(model, val_ds, stats, val_bs, device)
                    if val_evaluator is None else
                    val_evaluator(model, val_bs, device))
+            val_load_diag = (model.consume_load_diagnostics()
+                             if hasattr(model, "consume_load_diagnostics") else None)
             t_val1 = time.time()
             sel = val["selection_metric"]
             improved = (sel is not None) and (sel < best_val - min_delta)
@@ -480,6 +535,10 @@ def train_fold(model_name: str, model, train_ds, val_ds, stats, cfg: Dict[str, A
                    "order_sha256": hashlib.sha256(json.dumps(order).encode()).hexdigest()[:16],
                    "train_sec": round(t_val0 - t_ep0, 3),
                    "val_sec": round(t_val1 - t_val0, 3), "mem_mb": _mem_used_mb()}
+            if train_load_diag is not None or val_load_diag is not None:
+                rec["load_diagnostics"] = {"train": train_load_diag, "val": val_load_diag}
+                _write_load_diag(epoch, "train", train_load_diag)
+                _write_load_diag(epoch, "val", val_load_diag)
             if hasattr(model, "get_region_stats"):
                 rs = model.get_region_stats()
                 if rs is not None:
@@ -507,6 +566,8 @@ def train_fold(model_name: str, model, train_ds, val_ds, stats, cfg: Dict[str, A
                 break
     finally:
         csv_fh.close()
+        if load_diag_fh is not None:
+            load_diag_fh.close()
 
     t_train1 = time.time()
 

@@ -354,7 +354,8 @@ def _identity_extra(topology: str, model_name: str, seed: int,
         out["global_init_seed"] = derive_global_init_seed(int(seed))
         out["beam_init_seed"] = derive_beam_init_seed(int(seed))
     if model_name in ("hgt_ctx_pool", "hgt_ctx_region", "hgt_ctx_entity",
-                      "v3_load_region", "v3_load_global"):
+                      "v3_load_region", "v3_load_global",
+                      "v3_load_region_mesh"):
         from src.models.baselines.hgt_regional import derive_context_init_seed
         out["context_init_seed"] = derive_context_init_seed(int(seed))
     if model_name in ("hgt_global_region_uniform", "hgt_global_region_entity"):
@@ -362,9 +363,12 @@ def _identity_extra(topology: str, model_name: str, seed: int,
         from src.models.baselines.hgt_regional import derive_context_init_seed
         out["global_init_seed"] = derive_global_init_seed(int(seed))
         out["context_init_seed"] = derive_context_init_seed(int(seed))
-    if model_name in ("v3_load_region", "v3_load_global"):
+    if model_name in ("v3_load_region", "v3_load_global",
+                      "v3_load_region_mesh"):
         from src.models.baselines.hgt_regional import derive_load_init_seed
-        out["load_mode"] = "region" if model_name == "v3_load_region" else "global"
+        out["load_mode"] = "global" if model_name == "v3_load_global" else "region"
+        out["load_injection_target"] = (
+            "mesh" if model_name == "v3_load_region_mesh" else "all")
         out["load_init_seed"] = derive_load_init_seed(int(seed))
         out["alpha_init"] = 0.0
         out["load_context"] = "shared_load_mlp_load_proj_alpha"
