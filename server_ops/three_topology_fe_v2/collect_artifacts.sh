@@ -2,8 +2,10 @@
 # Collect ONE FE v2 batch's lightweight artifacts.
 #   bash server_ops/three_topology_fe_v2/collect_artifacts.sh <job.yaml|BATCH_ID>
 # Default: $PROJECT_ROOT/remote_artifacts/fe_v2_<batch>_artifacts.tar.gz
-# Existing targets are never overwritten.  Missing/failed tasks still produce an
-# archive for diagnosis but exit 1 and are marked NOT COMPLETE.
+# Existing targets are never overwritten.  The archive is built in a unique
+# temporary file, checked with gzip/tar, and only then published under OUT_TAR.
+# Missing/failed tasks or a failed integrity check leave a clearly named
+# *.failed.<timestamp> temporary file, never a success-looking final archive.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_load_config.sh"
 ARG="${1:-}"
@@ -98,11 +100,36 @@ PY
 [ $? -eq 0 ] || INCOMPLETE=1
 
 ( cd "$STAGE" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS )
-tar -czf "$OUT_TAR" -C "$STAGE" .
-echo "artifacts: $OUT_TAR"
-echo "outer_sha256: $(sha256sum "$OUT_TAR" | awk '{print $1}')"
-echo "files: $(wc -l < "$STAGE/SHA256SUMS")"
-if [ "$INCOMPLETE" -ne 0 ]; then
-  echo "INCOMPLETE batch: archive built for diagnosis; NOT a complete result." >&2
+NFILES=$(wc -l < "$STAGE/SHA256SUMS")
+OUT_DIR="$(dirname "$OUT_TAR")"; OUT_BASE="$(basename "$OUT_TAR")"
+TMP_TAR="$(mktemp "$OUT_DIR/.${OUT_BASE}.tmp.XXXXXX")"
+FAILED_TAR="$OUT_DIR/${OUT_BASE}.failed.$(date -u +%Y%m%dT%H%M%SZ).$$"
+cleanup_tmp() { [ -f "$TMP_TAR" ] && rm -f "$TMP_TAR" || true; }
+trap cleanup_tmp EXIT
+
+tar -czf "$TMP_TAR" -C "$STAGE" .
+if ! gzip -t "$TMP_TAR"; then
+  mv "$TMP_TAR" "$FAILED_TAR"; trap - EXIT
+  echo "FAILED archive gzip integrity; kept temporary failure file: $FAILED_TAR" >&2
   exit 1
 fi
+if ! tar -tzf "$TMP_TAR" >/dev/null; then
+  mv "$TMP_TAR" "$FAILED_TAR"; trap - EXIT
+  echo "FAILED archive tar readability; kept temporary failure file: $FAILED_TAR" >&2
+  exit 1
+fi
+TAR_FILES=$(tar -tzf "$TMP_TAR" | grep -vc '/$' || true)
+if [ "$TAR_FILES" -ne "$((NFILES + 1))" ]; then
+  mv "$TMP_TAR" "$FAILED_TAR"; trap - EXIT
+  echo "FAILED archive file count: tar=$TAR_FILES expected=$((NFILES + 1)); kept $FAILED_TAR" >&2
+  exit 1
+fi
+if [ "$INCOMPLETE" -ne 0 ]; then
+  mv "$TMP_TAR" "$FAILED_TAR"; trap - EXIT
+  echo "INCOMPLETE batch: temporary failure archive kept at $FAILED_TAR; no final archive published." >&2
+  exit 1
+fi
+mv "$TMP_TAR" "$OUT_TAR"; trap - EXIT
+echo "artifacts: $OUT_TAR"
+echo "outer_sha256: $(sha256sum "$OUT_TAR" | awk '{print $1}')"
+echo "files: $NFILES"

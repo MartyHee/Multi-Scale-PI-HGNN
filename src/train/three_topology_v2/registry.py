@@ -22,6 +22,8 @@ GRADIENT_MODELS = {
     "hgt_global_region_uniform", "hgt_global_region_entity",
     # 2026-11-30 T3 V3 focused ablations
     "v3_constant_descriptor", "v3_random_membership",
+    # 2026-12-03 stage-2 explicit load-token variants
+    "v3_load_region", "v3_load_global",
 }
 NON_GRADIENT_MODELS = {"ridge", "hist_gb"}
 
@@ -48,7 +50,8 @@ def build_gradient_model(name: str, cfg: Dict[str, Any]):
     if name in ("hgt_global_region_uniform", "hgt_global_region_entity"):
         from src.models.baselines.hgt_global_region import HGTGlobalRegionResidual
         return HGTGlobalRegionResidual(**cfg)
-    if name in ("v3_constant_descriptor", "v3_random_membership"):
+    if name in ("v3_constant_descriptor", "v3_random_membership",
+                "v3_load_region", "v3_load_global"):
         from src.models.baselines.hgt_regional import HGTRegionalBaseline
         return HGTRegionalBaseline(**cfg)
     if name in ("hgt", "hgt_capmatch"):

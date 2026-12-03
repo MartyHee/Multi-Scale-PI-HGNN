@@ -44,6 +44,12 @@ def derive_context_init_seed(seed: int) -> int:
     return value if value else 1
 
 
+def derive_load_init_seed(seed: int) -> int:
+    """Stable private seed stream for the optional load-token branch."""
+    value = (int(seed) * 1000003 + 7919) % (2 ** 31 - 1)
+    return value if value else 1
+
+
 def derive_membership_permutation(n: int, seed: int) -> torch.Tensor:
     """Fixed CPU permutation for the random-membership ablation.
 
@@ -85,6 +91,8 @@ class RegionalContext(nn.Module):
         q_mode: str = "normal",
         membership_mode: str = "fps",
         membership_seed: int = 20261130,
+        load_mode: str = "off",
+        load_init_seed: Optional[int] = None,
     ):
         super().__init__()
         if variant not in self.VARIANTS:
@@ -102,6 +110,12 @@ class RegionalContext(nn.Module):
         self.q_mode = str(q_mode)
         self.membership_mode = str(membership_mode)
         self.membership_seed = int(membership_seed)
+        self.load_mode = str(load_mode)
+        if self.load_mode not in ("off", "region", "global"):
+            raise ValueError(f"unknown load_mode {self.load_mode!r}; options off/region/global")
+        self.load_init_seed = None if load_init_seed is None else int(load_init_seed)
+        if self.load_mode != "off" and self.load_init_seed is None:
+            raise ValueError("load_mode != off requires load_init_seed")
         self._membership_perm_cache = {}
         if self.num_regions < 2:
             raise ValueError("num_regions must be >= 2")
@@ -134,6 +148,22 @@ class RegionalContext(nn.Module):
         if self.variant == "region_entity":
             self.query_proj = nn.Linear(hidden_dim, hidden_dim)
             self.key_proj = nn.Linear(hidden_dim, hidden_dim)
+
+        # Optional explicit load-token branch (stage 2).  Built last under a
+        # private RNG fork so all original V3 parameters keep their historical
+        # initialization and state_dict keys when load_mode == "off".
+        if self.load_mode != "off":
+            if self.variant != "region_entity":
+                raise ValueError("load_mode requires variant='region_entity' (V3)")
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(self.load_init_seed)
+                self.load_mlp = nn.Sequential(
+                    nn.Linear(15, hidden_dim), nn.ReLU(),
+                    nn.Linear(hidden_dim, hidden_dim),
+                )
+                self.load_proj = nn.Linear(hidden_dim, hidden_dim)
+            self.alpha = nn.Parameter(torch.zeros(1))
+            self.last_load_stats = None
 
     # ------------------------------------------------------------------
     # Input-only summary descriptor
@@ -234,6 +264,48 @@ class RegionalContext(nn.Module):
         out = out / denom.unsqueeze(1)
         out = out * valid.unsqueeze(1)
         return out, valid
+
+    @staticmethod
+    def _pool_load_tokens(l: torch.Tensor, a_m: torch.Tensor, mode: str) -> torch.Tensor:
+        """Pool per-node load tokens to K region tokens.
+
+        region: weighted mean over the FPS membership rows (true positive
+        denominator; empty regions stay zero).  global: one full-node mean,
+        broadcast to K rows -- not a mean of region means.
+        """
+        if mode == "global":
+            return l.mean(dim=0, keepdim=True).expand(a_m.shape[1], -1)
+        count = a_m.sum(dim=0)
+        token = a_m.transpose(0, 1) @ l
+        valid = count > 0
+        denom = torch.where(valid, count, torch.ones_like(count))
+        token = token / denom.unsqueeze(1)
+        return token * valid.unsqueeze(1)
+
+    def build_load_tokens(self, batch, regions) -> Optional[torch.Tensor]:
+        """Per-graph [K,H] projected load context, computed once per forward."""
+        if self.load_mode == "off":
+            return None
+        if not hasattr(batch["mesh_node"], "raw_x"):
+            raise RuntimeError("load branch requires mesh_node.raw_x")
+        x_m = batch["mesh_node"].x
+        raw = batch["mesh_node"].raw_x[:, :3].to(dtype=x_m.dtype, device=x_m.device)
+        f = x_m[:, 3:9]
+        m_ptr = batch["mesh_node"].ptr
+        p = torch.empty_like(raw)
+        for b in range(int(m_ptr.numel()) - 1):
+            m0, m1 = int(m_ptr[b]), int(m_ptr[b + 1])
+            p[m0:m1] = self._normalize_coords(raw[m0:m1])
+        inp = torch.cat([f, f.abs(), p], dim=1)
+        if inp.shape[1] != 15:
+            raise RuntimeError(f"load encoder input dim {inp.shape[1]} != 15")
+        l = self.load_mlp(inp)
+        outs = []
+        for b, region in enumerate(regions):
+            m0, m1 = int(m_ptr[b]), int(m_ptr[b + 1])
+            outs.append(self.load_proj(
+                self._pool_load_tokens(l[m0:m1], region["A_m"], self.load_mode)))
+        return torch.stack(outs, dim=0)
 
     def _membership_perm(self, n: int, device: torch.device) -> torch.Tensor:
         if n not in self._membership_perm_cache:
@@ -357,9 +429,11 @@ class RegionalContext(nn.Module):
         self, q: torch.Tensor, regions: List[Dict[str, torch.Tensor]],
         h_m: torch.Tensor, h_b: torch.Tensor, h_p: torch.Tensor,
         m_ptr: torch.Tensor, b_ptr: torch.Tensor, p_ptr: torch.Tensor,
+        load_ctx: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         outs = {k: [] for k in ("m", "b", "p")}
         scale = math.sqrt(self.hidden_dim)
+        rel_norms = []
         for b, region in enumerate(regions):
             r = self.combine_region_tokens(
                 h_m[int(m_ptr[b]):int(m_ptr[b + 1])],
@@ -369,6 +443,10 @@ class RegionalContext(nn.Module):
             )
             qk = q[b:b + 1] + self.anchor_mlp(region["anchors"])
             rp = self._film(r, qk)
+            if load_ctx is not None:
+                supp = self.alpha * load_ctx[b]
+                rp = rp + supp
+                rel_norms.append(float(supp.norm() / rp.norm().clamp_min(1e-12)))
             k = self.key_proj(rp)
             v = self.value_proj(rp)
             for key, h, ptr in (("m", h_m, m_ptr), ("b", h_b, b_ptr),
@@ -378,6 +456,11 @@ class RegionalContext(nn.Module):
                 scores = (qq @ k.transpose(0, 1)) / scale
                 attn = F.softmax(scores, dim=1)
                 outs[key].append(self.out_proj(attn @ v))
+        if load_ctx is not None:
+            self.last_load_stats = {
+                "alpha": float(self.alpha.detach()),
+                "mean_supplement_relative_norm": float(sum(rel_norms) / max(len(rel_norms), 1)),
+            }
         return (torch.cat(outs["m"], dim=0),
                 torch.cat(outs["b"], dim=0),
                 torch.cat(outs["p"], dim=0))
@@ -385,6 +468,7 @@ class RegionalContext(nn.Module):
     def forward_step(
         self, x_dict: Dict[str, torch.Tensor], batch, q: torch.Tensor,
         regions: Optional[List[Dict[str, torch.Tensor]]],
+        load_ctx: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         h_m = x_dict["mesh_node"]
         h_b = x_dict["beam_element"]
@@ -423,7 +507,7 @@ class RegionalContext(nn.Module):
             }
 
         c_m, c_b, c_p = self._entity_context(q, regions, h_m, h_b, h_p,
-                                             m_ptr, b_ptr, p_ptr)
+                                             m_ptr, b_ptr, p_ptr, load_ctx=load_ctx)
         return {
             "mesh_node": self._fuse(h_m, c_m),
             "beam_element": self._fuse(h_b, c_b),
@@ -441,13 +525,25 @@ class HGTRegionalBaseline(HGTBaseline):
     def __init__(self, *args, variant: str = "region_entity",
                  num_regions: int = 8, context_init_seed: Optional[int] = None,
                  q_mode: str = "normal", membership_mode: str = "fps",
-                 membership_seed: int = 20261130, **kwargs):
+                 membership_seed: int = 20261130, load_mode: str = "off",
+                 load_init_seed: Optional[int] = None, **kwargs):
         super().__init__(*args, **kwargs)
         self.variant = str(variant)
         self.num_regions = int(num_regions)
         self.q_mode = str(q_mode)
         self.membership_mode = str(membership_mode)
         self.membership_seed = int(membership_seed)
+        self.load_mode = str(load_mode)
+        if self.load_mode not in ("off", "region", "global"):
+            raise ValueError(f"unknown load_mode {self.load_mode!r}")
+        if self.load_mode == "off":
+            self.load_init_seed = None
+        elif load_init_seed is not None:
+            self.load_init_seed = int(load_init_seed)
+        elif self.init_seed is not None:
+            self.load_init_seed = derive_load_init_seed(self.init_seed)
+        else:
+            raise ValueError("load_mode != off requires load_init_seed or init_seed")
         self.context_init_seed = (
             None if self.init_seed is None else
             int(context_init_seed if context_init_seed is not None
@@ -463,6 +559,8 @@ class HGTRegionalBaseline(HGTBaseline):
             q_mode=self.q_mode,
             membership_mode=self.membership_mode,
             membership_seed=self.membership_seed,
+            load_mode=self.load_mode,
+            load_init_seed=self.load_init_seed,
         )
         if self.context_init_seed is not None:
             with torch.random.fork_rng(devices=[]):
@@ -483,6 +581,7 @@ class HGTRegionalBaseline(HGTBaseline):
 
         q = self.context.summary_descriptor(batch)
         regions = self.context.build_regions(batch)
+        load_ctx = self.context.build_load_tokens(batch, regions)
 
         for conv in self.convs:
             x_dict = conv(x_dict, edge_index_dict)
@@ -491,7 +590,8 @@ class HGTRegionalBaseline(HGTBaseline):
                       for k, v in x_dict.items()}
             if self.use_layer_norm:
                 x_dict = {k: self.layer_norms[k](v) for k, v in x_dict.items()}
-            x_dict = self.context.forward_step(x_dict, batch, q, regions)
+            x_dict = self.context.forward_step(x_dict, batch, q, regions,
+                                               load_ctx=load_ctx)
 
         return (self.disp_decoder(x_dict["mesh_node"]),
                 self.force_decoder(x_dict["beam_element"]))

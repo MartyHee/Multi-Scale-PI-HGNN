@@ -1,0 +1,14 @@
+# Prepared 2026-12-03; T3 dev_v2/split1 stage-2 load-token variant, one task.
+# Batch max 6 concurrent GPUs; all six tasks may run in one wave.
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh devv2_load_global_s19.yaml
+job_name: devv2_load_global_s19
+batch_id: fv2_t3_dev_v2_split1_stage2_loadtok_20261203_01
+mode: formal
+train_config: configs/three_topology_fe_v2/dev_v2_split1_loadtok.yaml
+description: "v3_load_global topology3 seed 20261119; explicit load token, global pooling"
+tasks:
+  - topology: topology3
+    model: v3_load_global
+    seeds: [20261119]
+    device: gpu
+    worker: devv2_load_global_s19
