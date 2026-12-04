@@ -1,0 +1,14 @@
+# Prepared 2026-12-04; T3 dev_v2/split2_rotated, one task.
+# Batch max 6 concurrent GPUs; nine tasks run in two waves (6+3).
+# CUDA_VISIBLE_DEVICES=<gpu> bash server_ops/three_topology_fe_v2/run_job.sh devv2_rot_region_s18.yaml
+job_name: devv2_rot_region_s18
+batch_id: fv2_t3_dev_v2_split2_rotated_20261204_01
+mode: formal
+train_config: configs/three_topology_fe_v2/dev_v2_split2_rotated.yaml
+description: "v3_load_region topology3 seed 20261118; split2_rotated rotated training fields"
+tasks:
+  - topology: topology3
+    model: v3_load_region
+    seeds: [20261118]
+    device: gpu
+    worker: devv2_rot_region_s18

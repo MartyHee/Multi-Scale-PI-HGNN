@@ -1,0 +1,73 @@
+# 2026-12-04 T3 dev_v2/split2_rotated nine-task reference batch.
+# Three fixed models (HGT-global, original V3, region-all); no new modules.
+# Training fields are rotated relative to split1; statistics are refitted on
+# the new 1,360-cell training core.  All models use decoder BN.
+status: prepared_not_executed
+formal_training_authorized: false
+data:
+  package_root: null
+  processed_root: null
+  dtype: float32
+  verify_hash: true
+  protocol_id: dev_v2_split2_rotated
+  protocol_file: dev_v2_split2_rotated/protocol.json
+  ledger_file: dev_v2_split2_rotated/role_ledger.csv
+  split_manifest_file: dev_v2_split2_rotated/split_manifest.json
+  stats_dir: dev_v2_split2_rotated/stats
+training:
+  seeds: [20261117, 20261118, 20261119]
+  batch_size: 4
+  epochs: 200
+  lr: 0.001
+  weight_decay: 0.0
+  early_stopping_patience: 15
+  min_delta: 0.0
+  grad_clip: 5.0
+  selection_metric: three_slice_graph_equal_task_equal_component_equal_normalized_mse
+  physics_loss_weight: 0.0
+  max_train_batches_per_epoch: null
+  val_batch_size: 4
+  diagnostic: false
+  device: cpu
+  predictions_format: npz
+  init_policy: run_seed
+models:
+  hgt_global:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    decoder_norm: batch
+    global_mode: mesh_global
+    global_fusion: gated_residual
+  hgt_ctx_entity:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    decoder_norm: batch
+    variant: region_entity
+    num_regions: 8
+    q_mode: normal
+    membership_mode: fps
+  v3_load_region:
+    hidden_dim: 128
+    num_layers: 3
+    heads: 4
+    dropout: 0.1
+    activation: relu
+    use_layer_norm: true
+    decoder_hidden_dims: [64, 32]
+    decoder_norm: batch
+    variant: region_entity
+    num_regions: 8
+    q_mode: normal
+    membership_mode: fps
+    load_mode: region
+ml: {}
