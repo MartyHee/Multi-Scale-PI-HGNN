@@ -18,9 +18,25 @@ def sha(p: Path) -> str:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--whitelist', type=Path, default=Path(__file__).with_name('checkpoint_whitelist_server.json'))
+    ap.add_argument('--contract', type=Path, default=Path(__file__).with_name('confirmation_eval_contract.json'))
     ap.add_argument('--allow-missing', action='store_true')
     args = ap.parse_args()
     rows = json.loads(Path(args.whitelist).read_text(encoding='utf-8'))
+    contract = json.loads(Path(args.contract).read_text(encoding='utf-8'))
+    if sha(args.whitelist) != contract['whitelist_sha256']:
+        raise SystemExit('whitelist SHA does not match contract')
+    cmap = {(x['split'], x['model'], str(x['seed'])): x['sha256']
+            for x in contract['checkpoints']}
+    if len(cmap) != 18 or len(rows) != 18:
+        raise SystemExit(f'not 18 unique rows/contract entries: {len(rows)}/{len(cmap)}')
+    seen = set()
+    for r in rows:
+        key = (r['split'], r['model'], str(r['seed']))
+        if key in seen or cmap.get(key) != r['sha256']:
+            raise SystemExit(f'whitelist row/contract mismatch: {key}')
+        seen.add(key)
+    if seen != set(cmap):
+        raise SystemExit('whitelist matrix != contract matrix')
     bad = []; missing = []
     for r in rows:
         p = Path(r['server_path'])

@@ -1,0 +1,160 @@
+{
+  "schema_lf": "97dd2c589b046bd1c7e148bcd38fcf923f0be5d2c68c0d04887f82a90787cda3",
+  "stats": {
+    "split1": "0e026f6523b0aceb94bc928025b063f424816b42df3342c1ad00e86cbd4707ee",
+    "split2_rotated": "d0c09caca82f4797639de6cb20617984893caaca7c6e34114c51ae10fad84648"
+  },
+  "protocols": {
+    "split1": "57e4b7aa69df92fee7c414c5cfcd13a663e6cd3fabceecc720d585de64d45481",
+    "split2_rotated": "1ee10b375155dab91587487cd4c17af0f405a96962663d398eeace7a8e6677cb"
+  },
+  "a_manifest": "5074c5a07449e9fa698fd4d7283460967f4b0573095fe198ee06e86e225d92fe",
+  "n_samples": 576,
+  "coverage": {
+    "in-envelope": 480,
+    "extrapolation-ratio": 48,
+    "extrapolation-centroid-mz": 48
+  },
+  "strata": {
+    "train": 408,
+    "val": 84,
+    "test": 84
+  },
+  "checkpoints": [
+    {
+      "split": "split1",
+      "model": "hgt_global",
+      "seed": "20261117",
+      "sha256": "8425ba8a1eb9af50dbf535ca02039e92695718d22f3d9d9d77f382ec73d5915f"
+    },
+    {
+      "split": "split1",
+      "model": "hgt_global",
+      "seed": "20261118",
+      "sha256": "d2e99336189839af459b1625095ca874ce2adbf197b82f2d13d09000e0c0f955"
+    },
+    {
+      "split": "split1",
+      "model": "hgt_global",
+      "seed": "20261119",
+      "sha256": "2db79706a7ffb4e48454e95b784d6a36f6957eca2a04c334207a5af5e600692d"
+    },
+    {
+      "split": "split1",
+      "model": "hgt_ctx_entity",
+      "seed": "20261117",
+      "sha256": "ef893a6ad87b30191fb838b71746c044e9ca395ce653e33e383478af212ec142"
+    },
+    {
+      "split": "split1",
+      "model": "hgt_ctx_entity",
+      "seed": "20261118",
+      "sha256": "46068ef50b75c60ec348fb653aa9818440785da43de0a4013de121dc1e8c6369"
+    },
+    {
+      "split": "split1",
+      "model": "hgt_ctx_entity",
+      "seed": "20261119",
+      "sha256": "e7beb9b1e6ea9052e061c093b47804e1d4deb4aefbf6f79a4144b4394b05fc4a"
+    },
+    {
+      "split": "split1",
+      "model": "v3_load_region",
+      "seed": "20261117",
+      "sha256": "ce00799e6f85f450f5d0ae8d72ff8f1b7373d49054dac96d86cac7e731a26695"
+    },
+    {
+      "split": "split1",
+      "model": "v3_load_region",
+      "seed": "20261118",
+      "sha256": "35af5dbac97c4641cdf23b5849231105c7e2476b8787e21774fb9837daaef26b"
+    },
+    {
+      "split": "split1",
+      "model": "v3_load_region",
+      "seed": "20261119",
+      "sha256": "afd4a889a0ebe211c55970032c2e347696996c53626dfbfcec993eba1a04f543"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "hgt_global",
+      "seed": "20261117",
+      "sha256": "db03c69e296c421bb5c0230e0d3ccaa7ef1b5c948dc932c1213b5f5dde3ecb96"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "hgt_global",
+      "seed": "20261118",
+      "sha256": "8723279debc2bf9bf343264d27947ac7f842a0fa3175b9e735a299652b21b8ca"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "hgt_global",
+      "seed": "20261119",
+      "sha256": "354d3b27fd2d1302ea1bc2b9dc69c20925a40bdcd5456ca0a3b4e646af8b1ea3"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "hgt_ctx_entity",
+      "seed": "20261117",
+      "sha256": "92e0c162010c7c90606611032cfb7991be2188fca8e178dc4278a271fda17d25"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "hgt_ctx_entity",
+      "seed": "20261118",
+      "sha256": "b8db4357adc63cbddef3ac24c7e89ef5f27579c1e7ff2452182b2fa9defb6d18"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "hgt_ctx_entity",
+      "seed": "20261119",
+      "sha256": "753915d4747bd200e424b3eae8171737b850161e02664b642cdf5126ec5d44f9"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "v3_load_region",
+      "seed": "20261117",
+      "sha256": "83dbb7aec91aecca978221910e0d958ee3b1cd2e46616c2f10528796595158fb"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "v3_load_region",
+      "seed": "20261118",
+      "sha256": "ab4accd8c1b247b60d61c0ee21ecd99de0fb7695bcc5fbd49138f02530503f47"
+    },
+    {
+      "split": "split2_rotated",
+      "model": "v3_load_region",
+      "seed": "20261119",
+      "sha256": "9dd16e26f313f97d81732c7a09ddbf442ebb3a9059b3791e66eec7683b19f3e2"
+    }
+  ],
+  "note": "frozen contract; LF hashes for text/code, raw for data/stats/checkpoints; A 576 + A index; frozen 18 checkpoint SHA mapping; code tree + explicit code deps; no cross-split pooling",
+  "a_index_sha256": "f8cbcb580dc0497e424e7ea8d5cf6eac7638503b0823be0eef951ab3ba9304d8",
+  "whitelist_sha256": "67d96aa6bc639dbf0bfe6b9bcfa676125e35a6c9cf6772a16caccb4cec1c0b51",
+  "evaluator_sha256_lf": "58d412fa608ccfb2489db9fa7252a7358c485ab62bfc38330618fe5035645636",
+  "adapter_sha256_lf": "8b613196ef41845e347582df128ed936b78f603c44976fe66eb2cef3fda11920",
+  "code_files_lf": {
+    "scripts/three_topology_fe_v2/evaluate_confirmation_a.py": "58d412fa608ccfb2489db9fa7252a7358c485ab62bfc38330618fe5035645636",
+    "scripts/three_topology_fe_v2/confirmation_a_adapter.py": "8b613196ef41845e347582df128ed936b78f603c44976fe66eb2cef3fda11920",
+    "scripts/three_topology_fe_v2/check_confirmation_checkpoints.py": "da586f61c523604daaeb9a965a2ffded4d63164a929225d8809a06081045b2af",
+    "src/data/three_topology_fe_v2/schema.py": "15162380d26afdcbb6093f1e38ec87033f7bd8d68742490f88d4626ede39ba0b",
+    "src/data/three_topology_fe_v2/stats.py": "cf944674b08a5879aa0058d8c7cf87f30b7148a0552210929ae056192d536cf3",
+    "src/data/three_topology_fe_v2/dataset.py": "660918bc8fa412279c7c4cb873fd0db71352620b368a3c78a08b1eb90d1d26e2",
+    "src/data/three_topology_fe_v2/graph.py": "ebb9505c5705fca755386759c6d7e87a0d4784cd8d002953915ef54d1e7e65ad",
+    "src/data/three_topology_fe_v2/assemble.py": "5103dbe70b0908fd76da2d4eb530632c8a0832b0e5c5389e51091bc6a13b0d10",
+    "src/data/three_topology_fe_v2/shared_cache.py": "9c73f43e8969361129b8b138fe702368d9159a020998761bac8c9cbe75948cb5",
+    "src/data/three_topology_fe_v2/index.py": "2f0ab181c90011c222bf254e524e4c93510a906f31db628052f61a8258a26ce5",
+    "src/data/three_topology_fe_v2/paths.py": "c0f16043191c4412719a7a71609af89912723f4f53183f7ecbc5274e890d308f",
+    "src/data/three_topology_fe_v2/protocol.py": "2b42c10e486db026ebf7ee52790ee3f0e4ecf952d81e06860a7c7a013f3bd5ad",
+    "src/data/three_topology_v2/stats.py": "147aa99afe244c8a28bb42619311e7cca4fd470ad88682837c80e293e925c4df",
+    "src/train/three_topology_v2/engine.py": "be68e8b5ab1d8971e4e303baf90c17dc6f40389264a2aaf63efb610aaadf81b2",
+    "src/train/three_topology_v2/registry.py": "399837dbd5ca305b1dcd178b4748c0903f07722075fed16a315448ed98094fbe",
+    "src/models/baselines/hgt_global.py": "275ce18a1a0c524993b9d3bf6013338bbc28e6d037dd7dfc3344a3da2509f86e",
+    "src/models/baselines/hgt_regional.py": "caa3673ff58dff54d66496b6cb67251a78e55d41a959fab1fd2b3befc2d4da90",
+    "src/models/baselines/decoders.py": "cff7e95b4e02f3b5199f0025755dddf68fc8a405abf9218da3acf373dddedf95",
+    "scripts/three_topology_fe_v2/train_fe_v2.py": "06e3d6ae666b4f2d5f70e4fd793d0288752227b87dadb82a500ca720b1db5d8a"
+  },
+  "code_tree_sha256": "7b58025871876ee3ddb81ee994f89ffac975940f910c4bbe4f81bf62191bebf7"
+}
