@@ -112,8 +112,14 @@ class ConfirmationA:
         return np.asarray(n["node_id"]), np.asarray(b["beam_id"])
 
     def labels_for(self, sample):
+        """Return the single-case node/beam response (public convenience API)."""
         n, b, i = self._label_npz(sample)
         return n["node_disp"][i], b["beam_force"][i]
+
+    def response_slices(self, sample):
+        """Return full node/beam shards plus the case index for shared assembly."""
+        n, b, i = self._label_npz(sample)
+        return np.asarray(n["node_disp"]), np.asarray(b["beam_force"]), i
 
     def raw(self, sid):
         s = self.by_id[sid]
@@ -121,7 +127,8 @@ class ConfirmationA:
         if design_id not in self.design_ids:
             raise ValueError(f"unknown design {design_id}")
         loads = self.node_load(s)
-        node_y, beam_y = self.labels_for(s)
+        # assemble_raw_shared indexes the full response shards by field_index.
+        node_ys, beam_ys, field_i = self.response_slices(s)
         row = {"sample_id": sid, "topology_token": TOPO,
                "design_id": design_id, "field_id": s["load_field_id"]}
         meta = {"family": s.get("category"), "coordinate_system": "Global"}
@@ -129,8 +136,8 @@ class ConfirmationA:
             "row": row, "meta": meta, "geometry": self.geometry,
             "design": self.shared.design(design_id),
             "field": {"loads": loads, "meta": meta},
-            "arrays": {"node_disp": np.asarray(node_y), "beam_force": np.asarray(beam_y)},
-            "field_index": int(s["field_index"]),
+            "arrays": {"node_disp": node_ys, "beam_force": beam_ys},
+            "field_index": int(field_i),
         })
 
     def graph(self, sid, stats, normalize=True):
@@ -235,6 +242,7 @@ def main():
     checks["response_id_order_vs_shared_geometry"] = id_ok
 
     load_ok = label_ok = True
+    assembly_ok = True
     label_arrays_read = 0
     graph_ok = True
     stats1 = stats_mod.load_stats(paths.PROCESSED_ROOT / "dev_v2_split1/stats/topology3.json")
@@ -246,12 +254,25 @@ def main():
                 load_ok = False
             if args.check_values:
                 ny, by = a.labels_for(s)
+                ns, bs, fi = a.response_slices(s)
                 if s["label_source"] == "new":
                     label_arrays_read += 1
-                if (ny.shape != (4770, 6) or by.shape != (3477, 12)
-                        or ny.dtype != np.float64 or by.dtype != np.float64
-                        or not np.isfinite(ny).all() or not np.isfinite(by).all()):
+                if (ns.shape != (len(ns), 4770, 6) or bs.shape != (len(bs), 3477, 12)
+                        or ns.dtype != np.float64 or bs.dtype != np.float64
+                        or not np.isfinite(ns).all() or not np.isfinite(bs).all()):
                     label_ok = False
+                if fi != int(s["field_index"]) or not np.array_equal(ns[fi], ny) \
+                        or not np.array_equal(bs[fi], by):
+                    label_ok = False
+                # Exact raw-assembly check: full shards + correct field index,
+                # matching the single-case public labels_for interface.
+                raw = a.raw(s["sample_id"])
+                if (raw["field_id"] != s["load_field_id"]
+                        or not np.array_equal(raw["node_ids"], node_geom)
+                        or not np.array_equal(raw["beam_ids"], beam_geom)
+                        or not np.array_equal(raw["node_y"], ny)
+                        or not np.array_equal(raw["beam_y"], by)):
+                    assembly_ok = False
             if args.check_graphs:
                 for st in (stats1, stats2):
                     g = a.graph(s["sample_id"], st, normalize=True)
@@ -266,10 +287,13 @@ def main():
     except Exception as exc:  # noqa: BLE001
         print("FAIL", repr(exc), flush=True)
         label_ok = False
+        assembly_ok = False
     checks["load_shape_finite"] = load_ok
     checks["value_qc_run"] = bool(args.check_values)
     checks["label_arrays_read_samples"] = label_arrays_read
+    checks["response_shards_numeric_read_samples"] = len(a.samples) if args.check_values else 0
     checks["label_shape_dtype_finite"] = label_ok if args.check_values else "not_run"
+    checks["assembly_values_ok"] = assembly_ok if args.check_values else "not_run"
     checks["node_beam_id_order"] = id_ok
     checks["graph_conversion"] = graph_ok if args.check_graphs else "not_run"
     checks["graph_stats"] = ["dev_v2_split1", "dev_v2_split2_rotated"] if args.check_graphs else []
@@ -278,8 +302,11 @@ def main():
         f"Read {len(shards)} NPZ shards for node_id/beam_id/field_ids only; "
         "response arrays not read unless --check-values was explicitly passed.")
     checks["label_read_statement"] = (
-        f"Response arrays read for {label_arrays_read} samples (opt-in --check-values); "
-        "no model forward, prediction, scoring or training.")
+        f"Response arrays read for {len(a.samples) if args.check_values else 0} samples "
+        "(opt-in --check-values); no model forward, prediction, scoring or training.")
+    checks["graph_read_statement"] = (
+        f"Real graph conversion for {2 * len(a.samples) if args.check_graphs else 0} "
+        "sample×stats combinations; no model forward, prediction or scoring.")
     a.close()
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -288,7 +315,7 @@ def main():
     ok = (checks["manifest_sha"] == EXPECTED_MANIFEST and checks["n_samples"] == 576
           and checks["unique_samples"] and checks["unique_cells"] and checks["cartesian"]
           and ref_ok and c0_ok and endpoint_ok and load_ok and id_ok
-          and (not args.check_values or label_ok)
+          and (not args.check_values or (label_ok and assembly_ok))
           and (not args.check_graphs or graph_ok))
     return 0 if ok else 1
 

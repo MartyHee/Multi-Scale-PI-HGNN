@@ -130,14 +130,14 @@
       "sha256": "9dd16e26f313f97d81732c7a09ddbf442ebb3a9059b3791e66eec7683b19f3e2"
     }
   ],
-  "note": "frozen contract; LF hashes for text/code, raw for data/stats/checkpoints; A 576 + A index; frozen 18 checkpoint SHA mapping; code tree + explicit code deps; no cross-split pooling",
+  "note": "frozen contract; LF hashes for text/code, raw for data/stats/checkpoints; A 576 + A index; frozen 18 checkpoint SHA mapping; code tree + explicit code deps; adapter raw fix uses full response shards + field_index; no cross-split pooling",
   "a_index_sha256": "f8cbcb580dc0497e424e7ea8d5cf6eac7638503b0823be0eef951ab3ba9304d8",
   "whitelist_sha256": "67d96aa6bc639dbf0bfe6b9bcfa676125e35a6c9cf6772a16caccb4cec1c0b51",
   "evaluator_sha256_lf": "58d412fa608ccfb2489db9fa7252a7358c485ab62bfc38330618fe5035645636",
-  "adapter_sha256_lf": "8b613196ef41845e347582df128ed936b78f603c44976fe66eb2cef3fda11920",
+  "adapter_sha256_lf": "33e3062502a146ed665359821d52a89e38504d0f85fb0cdbdfe159abb66cd701",
   "code_files_lf": {
     "scripts/three_topology_fe_v2/evaluate_confirmation_a.py": "58d412fa608ccfb2489db9fa7252a7358c485ab62bfc38330618fe5035645636",
-    "scripts/three_topology_fe_v2/confirmation_a_adapter.py": "8b613196ef41845e347582df128ed936b78f603c44976fe66eb2cef3fda11920",
+    "scripts/three_topology_fe_v2/confirmation_a_adapter.py": "33e3062502a146ed665359821d52a89e38504d0f85fb0cdbdfe159abb66cd701",
     "scripts/three_topology_fe_v2/check_confirmation_checkpoints.py": "da586f61c523604daaeb9a965a2ffded4d63164a929225d8809a06081045b2af",
     "src/data/three_topology_fe_v2/schema.py": "15162380d26afdcbb6093f1e38ec87033f7bd8d68742490f88d4626ede39ba0b",
     "src/data/three_topology_fe_v2/stats.py": "cf944674b08a5879aa0058d8c7cf87f30b7148a0552210929ae056192d536cf3",
