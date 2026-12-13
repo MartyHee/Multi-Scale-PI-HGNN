@@ -319,7 +319,7 @@ def _mock_benchmark_rehearsal(master, smoke: Path, tmp: Path):
     try:
         benchmark_eval.main(["--model", model, "--selection", str(sel_path),
                              "--runs-root", str(root), "--val-rehearsal",
-                             "--max-samples", "1", "--device",
+                             "--max-samples", "20", "--device",
                              "cuda:0" if torch.cuda.is_available() else "cpu",
                              "--out", str(out)])
         rehearsal_ok = out.is_file()
@@ -331,8 +331,14 @@ def _mock_benchmark_rehearsal(master, smoke: Path, tmp: Path):
         closed_refused = False
     except SystemExit:
         closed_refused = True
+    result = _read(out)["results"] if rehearsal_ok else {}
+    graphs_ok = all(
+        result[r]["per_seed"][0]["disp"]["n_graphs"] == 20
+        and result[r]["per_seed"][0]["force"]["n_graphs"] == 20
+        for r in ("val_design", "val_load", "val_joint")) if rehearsal_ok else False
     return {"rehearsal_ok": rehearsal_ok, "closed_refused": closed_refused,
-            "roles": list(_read(out)["results"]) if rehearsal_ok else []}
+            "graph_counts_20": graphs_ok,
+            "roles": list(result)}
 
 
 def _mock_ridge_rehearsal(master, smoke: Path, tmp: Path):
@@ -430,6 +436,24 @@ def main(argv=None):
         "bn_eval_buffer_stable": read_smoke("mlp_c1_smoke")["bn_eval_buffer_stable"],
         "recompute_abs_diff": read_smoke("mlp_c1_smoke")["recompute_abs_diff"],
     })
+    _record(checks, "metric_smoke_multi_batch", lambda: {
+        "status": read_smoke("metric_smoke")["status"],
+        "recompute_abs_diff": read_smoke("metric_smoke")["recompute_abs_diff"],
+        "slice_selection": read_smoke("metric_smoke")["slice_selection"],
+        "val_design_graphs": _read(smoke / "metric_smoke/val_metrics.json")
+                              ["slices"]["val_design"]["metrics"]["disp"]["n_graphs"],
+        "val_design_samples": _read(smoke / "metric_smoke/val_metrics.json")
+                               ["slices"]["val_design"]["n_samples"],
+    })
+    def _fullval():
+        m = read_smoke("metric_fullval")
+        v = _read(smoke / "metric_fullval/val_metrics.json")
+        return {"status": m["status"], "recompute_abs_diff": m["recompute_abs_diff"],
+                "counts": {r: [v["slices"][r]["n_samples"],
+                               v["slices"][r]["metrics"]["disp"]["n_graphs"],
+                               v["slices"][r]["metrics"]["force"]["n_graphs"]]
+                           for r in ("val_design", "val_load", "val_joint")}}
+    _record(checks, "fullval_graph_counts", _fullval)
     _record(checks, "linearno_smoke", lambda: {
         "status": read_smoke("ln_smoke")["status"],
         "slices": read_smoke("ln_smoke")["slice_selection"],

@@ -172,7 +172,11 @@ def main(argv=None):
         ],
     }
     out = Path(args.out)
-    paths.write_json_atomic(out, manifest)
+    # The detached SHA covers the exact bytes checked out by Git on Linux.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".tmp")
+    tmp.write_bytes(json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+    tmp.replace(out)
     sha_path = out.with_name("sync_manifest.sha256")
     sha_path.write_text(paths.sha256_file(out) + "  " + out.name + "\n",
                         encoding="utf-8", newline="\n")

@@ -20,7 +20,9 @@ if str(paths.PROCESSED) not in sys.path:
     sys.path.insert(0, str(paths.PROCESSED))
 from v3_loader import V3Dataset  # noqa: E402
 
-from src.train.three_topology_v2.metrics import MetricsAccumulator  # noqa: E402
+from src.train.three_topology_v2.metrics import (  # noqa: E402
+    DISP_NAMES, DISP_UNITS, FORCE_NAMES, FORCE_UNITS, MetricsAccumulator)
+
 
 ALLOWED_DEVELOPMENT_ROLES = ("train", "val_design", "val_load", "val_joint")
 
@@ -214,6 +216,127 @@ class R2Data:
         return out
 
 
+class GraphMetricsAccumulator:
+    """Accumulate graph-reduced statistics with globally unique graph IDs.
+
+    MetricsAccumulator concatenates entity rows and then scans all rows per
+    graph.  PyG restarts graph ids at 0 for every batch, so that path merges
+    different samples.  This accumulator takes already-offset global graph ids
+    and stores per-graph component sums, preserving graph-equal, task-equal and
+    component-equal selection without a full entity scan per graph.
+    """
+
+    def __init__(self):
+        self._disp = {}
+        self._force = {}
+        self._target_abs = {"disp": 0.0, "force": 0.0}
+
+    def update(self, pred_disp, target_disp, graph_disp, topo_disp,
+               pred_force, target_force, graph_force, topo_force):
+        self._add("disp", pred_disp, target_disp, graph_disp, topo_disp)
+        self._add("force", pred_force, target_force, graph_force, topo_force)
+
+    def _add(self, kind, pred, target, graph, topo):
+        pred = np.asarray(pred, dtype=np.float64)
+        target = np.asarray(target, dtype=np.float64)
+        graph = np.asarray(graph)
+        err = pred - target
+        self._target_abs[kind] += np.abs(target).sum(axis=0)
+        store = self._disp if kind == "disp" else self._force
+        topo = None if topo is None else np.asarray(topo)
+        for g in np.unique(graph):
+            m = graph == g
+            key = int(g)
+            rec = store.get(key)
+            if rec is None:
+                rec = {"abs": np.zeros(err.shape[1], dtype=np.float64),
+                       "sq": np.zeros(err.shape[1], dtype=np.float64),
+                       "n": 0, "topo": None}
+                store[key] = rec
+            rec["abs"] += np.abs(err[m]).sum(axis=0)
+            rec["sq"] += (err[m] ** 2).sum(axis=0)
+            rec["n"] += int(m.sum())
+            if topo is not None and rec["topo"] is None:
+                idx = np.where(m)[0]
+                rec["topo"] = int(np.asarray(topo)[idx[0]]) if len(idx) else None
+
+    def finalize(self, train_std: Dict[str, np.ndarray], near_zero_tol: float = 1e-9) -> Dict:
+        out = {}
+        for kind, names, units, key in (
+                ("disp", DISP_NAMES, DISP_UNITS, "y_disp"),
+                ("force", FORCE_NAMES, FORCE_UNITS, "y_force")):
+            store = self._disp if kind == "disp" else self._force
+            if not store:
+                out[kind] = {"components": [], "n": 0, "n_graphs": 0,
+                             "selection_component": None}
+                continue
+            graphs = sorted(store)
+            dim = len(next(iter(store.values()))["abs"])
+            total_abs = np.zeros(dim); total_sq = np.zeros(dim); total_n = 0
+            g_abs = []; g_sq = []; topo_by_graph = {}
+            for g in graphs:
+                r = store[g]
+                total_abs += r["abs"]; total_sq += r["sq"]; total_n += r["n"]
+                g_abs.append(r["abs"] / max(r["n"], 1))
+                g_sq.append(r["sq"] / max(r["n"], 1))
+                if r["topo"] is not None:
+                    topo_by_graph[g] = r["topo"]
+            g_abs = np.asarray(g_abs); g_sq = np.asarray(g_sq)
+            mae = total_abs / max(total_n, 1)
+            rmse = np.sqrt(total_sq / max(total_n, 1))
+            mean_abs_target = self._target_abs[kind] / total_n
+            std = np.asarray(train_std.get(key, np.ones(dim)), dtype=np.float64)
+            std2 = np.where(std > 0, std ** 2, 1.0)
+            selection_component = float(np.mean(g_sq / std2[None, :]))
+            graph_equal_mae = {names[c]: {
+                "mean": float(g_abs[:, c].mean()),
+                "std": float(g_abs[:, c].std()),
+                "n_graphs": len(graphs)} for c in range(dim)}
+            per_topo = {}
+            for g, t in topo_by_graph.items():
+                per_topo.setdefault(str(t), []).append(g)
+            per_topo_out = {}
+            for t, gs in per_topo.items():
+                # Physical per-topology errors pool entities before taking the
+                # square root. Graph-equal model selection remains separate.
+                n_rows = sum(store[g]["n"] for g in gs)
+                topo_abs = np.sum([store[g]["abs"] for g in gs], axis=0)
+                topo_sq = np.sum([store[g]["sq"] for g in gs], axis=0)
+                per_topo_out[t] = {
+                    "n": int(n_rows),
+                    "mae": (topo_abs / n_rows).tolist(),
+                    "rmse": np.sqrt(topo_sq / n_rows).tolist(),
+                }
+            comps = []
+            for c in range(dim):
+                comps.append({
+                    "component": names[c], "unit": units[c],
+                    "mae": float(mae[c]), "rmse": float(rmse[c]),
+                    "graph_equal_mse": float(g_sq[:, c].mean()),
+                    "graph_equal_rmse": float(np.sqrt(g_sq[:, c].mean())),
+                    "graph_equal_norm_mse": float((g_sq[:, c] / std2[c]).mean()),
+                    "norm_mae_by_train_std": float(mae[c] / std[c]) if std[c] > 0 else None,
+                    "mean_abs_target": float(mean_abs_target[c]),
+                    "rel_undefined_near_zero": bool(mean_abs_target[c] <= near_zero_tol),
+                })
+            out[kind] = {
+                "components": comps, "n": int(total_n), "n_graphs": len(graphs),
+                "entity_weighted_mae": [float(x) for x in mae],
+                "entity_weighted_rmse": [float(x) for x in rmse],
+                "entity_weighted_norm_mse": float(np.mean((total_sq / max(total_n, 1)) / std2)),
+                "graph_equal_mae": graph_equal_mae,
+                "selection_component": selection_component,
+                "per_topology": per_topo_out,
+            }
+        if out.get("disp", {}).get("selection_component") is not None and \
+                out.get("force", {}).get("selection_component") is not None:
+            out["selection_metric"] = 0.5 * (out["disp"]["selection_component"]
+                                             + out["force"]["selection_component"])
+        else:
+            out["selection_metric"] = None
+        return out
+
+
 def iter_batches(dataset: V3Dataset, indices: Sequence[int], batch_size: int,
                  device: torch.device | str = "cpu") -> Iterator[Tuple[object, List[str], List[int]]]:
     for start in range(0, len(indices), batch_size):
@@ -237,8 +360,9 @@ def evaluate_slices(data: R2Data, model, slices: Dict[str, RoleData],
             idx = list(range(len(ds)))
             if max_samples is not None:
                 idx = idx[:int(max_samples)]
-            acc = MetricsAccumulator()
+            acc = GraphMetricsAccumulator()
             sample_rows = []
+            graph_offset = 0
             for batch, ids, chunk in iter_batches(ds, idx, batch_size, device):
                 pred_disp_n, pred_force_n = model(batch)
                 if not (torch.isfinite(pred_disp_n).all() and torch.isfinite(pred_force_n).all()):
@@ -250,7 +374,12 @@ def evaluate_slices(data: R2Data, model, slices: Dict[str, RoleData],
                 gd = batch["mesh_node"].batch.cpu().numpy()
                 gb = batch["beam_element"].batch.cpu().numpy()
                 topo = batch.topology_code.view(-1).cpu().numpy()
-                acc.update(pred_disp, tgt_disp, gd, topo[gd], pred_force, tgt_force, gb, topo[gb])
+                local_gd = gd.copy(); local_gb = gb.copy()
+                gd = gd + graph_offset
+                gb = gb + graph_offset
+                acc.update(pred_disp, tgt_disp, gd, topo[local_gd],
+                           pred_force, tgt_force, gb, topo[local_gb])
+                graph_offset += len(ids)
                 # compact per-sample sufficient statistics (physical units)
                 if collect_rows:
                     mp = batch["mesh_node"].ptr.tolist()

@@ -295,7 +295,7 @@ def _predict_task(data: data_mod.R2Data, ds, indices: List[int],
 
 def _evaluate_slice(data: data_mod.R2Data, ds, indices: List[int],
                     features: np.ndarray, fits: dict, max_samples: Optional[int]):
-    from src.train.three_topology_v2.metrics import MetricsAccumulator
+    from .data import GraphMetricsAccumulator
     if max_samples is not None:
         indices = indices[:int(max_samples)]
         features = features[:int(max_samples)]
@@ -310,7 +310,7 @@ def _evaluate_slice(data: data_mod.R2Data, ds, indices: List[int],
     tgt_force = np.concatenate(tgt_force_list, axis=0)
     pred_disp_flat = pred_disp.reshape(-1, pred_disp.shape[-1])
     pred_force_flat = pred_force.reshape(-1, pred_force.shape[-1])
-    acc = MetricsAccumulator()
+    acc = GraphMetricsAccumulator()
     n_node = ds.n_nodes
     n_beam = ds.n_beams
     gd = np.repeat(np.arange(len(indices)), n_node)

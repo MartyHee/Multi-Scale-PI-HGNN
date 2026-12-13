@@ -35,18 +35,20 @@ def _eval_roles(data, roles: Dict[str, data_mod.RoleData],
         for role, bundle in roles.items():
             ds = bundle.dataset
             idx = list(range(len(ds)))
-            acc = MetricsAccumulator()
+            acc = data_mod.GraphMetricsAccumulator()
             sample_rows = []
+            graph_offset = 0
             for batch, ids, chunk in data_mod.iter_batches(ds, idx, batch_size, "cpu"):
                 pred_disp, pred_force = predict(batch)
                 tgt_disp = data.inverse_disp(batch["mesh_node"].y_disp).cpu().numpy().astype(np.float64)
                 tgt_force = data.inverse_force(batch["beam_element"].y_force).cpu().numpy().astype(np.float64)
                 pred_disp = np.asarray(pred_disp, dtype=np.float64)
                 pred_force = np.asarray(pred_force, dtype=np.float64)
-                gd = batch["mesh_node"].batch.numpy()
-                gb = batch["beam_element"].batch.numpy()
+                gd = batch["mesh_node"].batch.numpy() + graph_offset
+                gb = batch["beam_element"].batch.numpy() + graph_offset
                 acc.update(pred_disp, tgt_disp, gd, np.full(len(gd), 3),
                            pred_force, tgt_force, gb, np.full(len(gb), 3))
+                graph_offset += len(ids)
                 mp = batch["mesh_node"].ptr.tolist()
                 bp = batch["beam_element"].ptr.tolist()
                 for k, sid in enumerate(ids):
@@ -211,7 +213,7 @@ def main(argv=None):
                                     for i in idx], axis=0)
             tgt_f = np.concatenate([data.inverse_force(ds[int(i)]["beam_element"].y_force).cpu().numpy()
                                     for i in idx], axis=0)
-            acc = MetricsAccumulator()
+            acc = data_mod.GraphMetricsAccumulator()
             acc.update(pd.reshape(-1, 6), tgt_d,
                        np.repeat(np.arange(len(idx)), ds.n_nodes), np.full(len(idx) * ds.n_nodes, 3),
                        pf.reshape(-1, 12), tgt_f,
@@ -269,8 +271,9 @@ def main(argv=None):
             per_seed = []
             evidence = []
             for si, (seed, m) in enumerate(zip((20261117, 20261118, 20261119), models)):
-                acc = MetricsAccumulator()
+                acc = data_mod.GraphMetricsAccumulator()
                 rows = []
+                graph_offset = 0
                 with torch.no_grad():
                     for batch, ids, chunk in data_mod.iter_batches(ds, idx, 8, device):
                         pd, pf = m(batch)
@@ -278,10 +281,11 @@ def main(argv=None):
                         pf = data.inverse_force(pf).cpu().numpy().astype(np.float64)
                         td = data.inverse_disp(batch["mesh_node"].y_disp).cpu().numpy().astype(np.float64)
                         tf = data.inverse_force(batch["beam_element"].y_force).cpu().numpy().astype(np.float64)
-                        gd = batch["mesh_node"].batch.cpu().numpy()
-                        gb = batch["beam_element"].batch.cpu().numpy()
+                        gd = batch["mesh_node"].batch.cpu().numpy() + graph_offset
+                        gb = batch["beam_element"].batch.cpu().numpy() + graph_offset
                         acc.update(pd.reshape(-1, 6), td, gd, np.full(len(gd), 3),
                                    pf.reshape(-1, 12), tf, gb, np.full(len(gb), 3))
+                        graph_offset += len(ids)
                         mp = batch["mesh_node"].ptr.tolist()
                         bp = batch["beam_element"].ptr.tolist()
                         for k, sid in enumerate(ids):

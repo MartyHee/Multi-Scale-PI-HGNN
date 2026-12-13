@@ -1,6 +1,6 @@
 {
   "schema": "r2-server-sync-manifest-v1",
-  "created_utc": "2026-12-13T10:27:56Z",
+  "created_utc": "2026-12-13T12:25:51Z",
   "target_root": "/home/miniconda/Bishe/Multi-Scale-PI-HGNN",
   "conda_env": "pi_hgnn",
   "data_identity": {
@@ -1017,8 +1017,8 @@
       },
       {
         "path": "src/r2_baseline/benchmark_eval.py",
-        "sha256_lf": "66a7b6dfe7aee7529ec88bfe8528b547d74ce796f0d745e8d9eb4e004fd753c9",
-        "bytes": 17798
+        "sha256_lf": "cdd0adb18308142ef3777f66f0f55c2dabf2b075f4621364119a7d3266119f34",
+        "bytes": 18056
       },
       {
         "path": "src/r2_baseline/config.py",
@@ -1027,13 +1027,13 @@
       },
       {
         "path": "src/r2_baseline/data.py",
-        "sha256_lf": "ba923c1dab1af92e5aeeb2e1b50e4acbc74eebbfcc8ecc7f9372a4ff830512d0",
-        "bytes": 16054
+        "sha256_lf": "ae029d3b82ae5717329303f298c4b45fd31e772f23bd7fc090170c5473734b45",
+        "bytes": 22588
       },
       {
         "path": "src/r2_baseline/local_acceptance.py",
-        "sha256_lf": "c7bc09d33c2072d798d08faa301a4af2355102ee4cd94a6e8aa72abe2f490d75",
-        "bytes": 26612
+        "sha256_lf": "d8fede81c7d2723ce6c06581a21a58ca0783b13392e29a40b10c018b2bd78e21",
+        "bytes": 28070
       },
       {
         "path": "src/r2_baseline/make_data_subset.py",
@@ -1049,6 +1049,11 @@
         "path": "src/r2_baseline/make_tasks.py",
         "sha256_lf": "5d913727b017a03507181da3c93a90fb8ab23ba65ae860c238ad21fb4f09e640",
         "bytes": 6880
+      },
+      {
+        "path": "src/r2_baseline/metric_regression.py",
+        "sha256_lf": "a13445c538d9d96bd01f635f1e3f1bf253ad06d55446b401d09adc02523252d5",
+        "bytes": 7428
       },
       {
         "path": "src/r2_baseline/package_regression.py",
@@ -1082,8 +1087,8 @@
       },
       {
         "path": "src/r2_baseline/ridge_pod.py",
-        "sha256_lf": "331b8faba9c37614c8d5c18cce1d3219b80912b919b3f57cf6d53fc3c7cef98d",
-        "bytes": 28668
+        "sha256_lf": "822be04b3b68b00fda2be88647403ad4358a53f47f2fdb236e71a985a935b83a",
+        "bytes": 28648
       },
       {
         "path": "src/r2_baseline/select.py",
@@ -1097,8 +1102,8 @@
       },
       {
         "path": "src/r2_baseline/sync_manifest.py",
-        "sha256_lf": "ebfd30b165605f381e422a4de81c1d51c6f8282cefe0f9c4efc52cef32fec266",
-        "bytes": 8468
+        "sha256_lf": "25ec78a0155d85cc77ef5e6ccb8880c510dfa0ec9de6b8b04f9c76a18a55488a",
+        "bytes": 8710
       },
       {
         "path": "src/r2_baseline/train_neural.py",
