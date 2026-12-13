@@ -1,0 +1,15 @@
+{
+  "schema": "r2-task-v1",
+  "task_id": "r2_search_ridge_pod_C3",
+  "batch_id": "round1_r2_search_20261213",
+  "stage": "search_cpu",
+  "model": "ridge_pod",
+  "config_id": "C3",
+  "config_sha256": "d2a641b4978c25383399828245fbf1a1ef5ee30ac0acba6534aa42b12bc6d929",
+  "seed": 20261117,
+  "physical_gpu": null,
+  "queue_order": 2,
+  "device": "cpu",
+  "deterministic": true,
+  "deterministic_note": "one fit record; seeds declared but not repeated"
+}

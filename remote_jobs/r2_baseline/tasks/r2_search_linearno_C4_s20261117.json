@@ -1,0 +1,14 @@
+{
+  "schema": "r2-task-v1",
+  "task_id": "r2_search_linearno_C4_s20261117",
+  "batch_id": "round1_r2_search_20261213",
+  "stage": "search",
+  "model": "linearno",
+  "config_id": "C4",
+  "config_sha256": "5c9bc0c73bc088e9f7072ee36504c340e84ec254309eaaea4bfd1ad93c923423",
+  "seed": 20261117,
+  "physical_gpu": 6,
+  "queue_order": 0,
+  "device": "cuda:0",
+  "deterministic": true
+}

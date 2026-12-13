@@ -25,3 +25,6 @@
 *.png     binary
 *.jpg     binary
 *.pdf     binary
+
+# Frozen raw bytes must not be normalized by Git.
+*.raw binary

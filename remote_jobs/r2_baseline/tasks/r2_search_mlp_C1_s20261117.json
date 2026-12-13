@@ -1,0 +1,14 @@
+{
+  "schema": "r2-task-v1",
+  "task_id": "r2_search_mlp_C1_s20261117",
+  "batch_id": "round1_r2_search_20261213",
+  "stage": "search",
+  "model": "mlp",
+  "config_id": "C1",
+  "config_sha256": "8228d56b241a2c9fddf48994ffdc99a51736ec9c69440dc8d2e32b9311ebef0f",
+  "seed": 20261117,
+  "physical_gpu": 0,
+  "queue_order": 0,
+  "device": "cuda:0",
+  "deterministic": true
+}

@@ -1,0 +1,131 @@
+# T3 R2 round-1 baseline preparation (2026-12-13).
+# NOT executed formally.  Four pre-registered configurations per model.
+schema: r2-round1-baseline-config-v1
+version: t3_r2_round1_20261213
+status: prepared_not_executed
+formal_training_authorized: false
+
+data:
+  topology: T3
+  processed_root: processed
+  expected_dataset_manifest_sha256: 19cf7dbd394fa34034d960427ab4bf93d97b5e26db08432dae52795424096e65
+  expected_t3_stats_sha256: 91d7ec9e2ba86b58e102999550cc51f36c77a9666786b46e3396bc8a442121df
+  development_roles: [train, val_design, val_load, val_joint]
+  forbidden_roles: [benchmark_design, benchmark_load, benchmark_joint,
+                    confirmation_design, confirmation_load, confirmation_joint, blocked]
+
+training:
+  epochs: 200
+  early_stopping_patience: 15
+  min_delta: 0.0
+  batch_size: 8
+  val_batch_size: 8
+  optimizer: Adam
+  lr: 0.001
+  weight_decay: 0.0
+  betas: [0.9, 0.999]
+  eps: 1.0e-8
+  scheduler: none
+  grad_clip: 5.0
+  precision: fp32
+  loss: sum_of_two_task_normalized_mse
+  task_weight: {disp: 1.0, force: 1.0}
+  seeds: [20261117, 20261118, 20261119]
+  selection_metric: mean_of_three_slice_graph_equal_task_equal_component_equal_normalized_mse
+  selection_tie_break: earliest_epoch
+  config_selection_tie_break: lowest_config_id
+  num_workers: 0
+  pin_memory: true
+  deterministic: true
+
+models:
+  mlp:
+    display_name: Full-field MLP
+    implementation: src.models.strong_baselines.fullfield.FullFieldMLPBaseline
+    implementation_note: >-
+      Full-field x-binned encoder plus per-entity query head.  Uses mesh 15,
+      beam 18 and plate 9 features; beam/plate coordinates are aggregated from
+      member mesh nodes via belongs_to_beam / belongs_to_plate relations.  It
+      does not use graph message passing, design/field IDs or response-derived
+      features.  The historical local MLP with beam width 11 is NOT used.
+    configs:
+      C1:
+        purpose: reference implementation defaults
+        arch: {n_bins: 8, context_dim: 128, encoder_hidden: 256,
+               hidden_dims: [128, 64], dropout: 0.1, activation: relu,
+               use_batch_norm: true}
+        training_overrides: {lr: 0.001, weight_decay: 0.0}
+      C2:
+        purpose: lower capacity / coarser span bins (cost lower bound)
+        arch: {n_bins: 4, context_dim: 64, encoder_hidden: 128,
+               hidden_dims: [64, 32], dropout: 0.05, activation: relu,
+               use_batch_norm: true}
+        training_overrides: {lr: 0.001, weight_decay: 1.0e-5}
+      C3:
+        purpose: higher capacity / finer bins with stronger regularization
+        arch: {n_bins: 16, context_dim: 256, encoder_hidden: 512,
+               hidden_dims: [256, 128], dropout: 0.2, activation: relu,
+               use_batch_norm: true}
+        training_overrides: {lr: 0.0005, weight_decay: 1.0e-4}
+      C4:
+        purpose: intermediate width with middle learning rate / dropout
+        arch: {n_bins: 12, context_dim: 192, encoder_hidden: 384,
+               hidden_dims: [192, 96], dropout: 0.15, activation: relu,
+               use_batch_norm: true}
+        training_overrides: {lr: 0.0007, weight_decay: 5.0e-5}
+
+  linearno:
+    display_name: LinearNO
+    implementation: src.models.strong_baselines.linearno.LinearNOBaseline
+    implementation_note: >-
+      Project-adapted LinearNO core: EntityTokens tokenizer (mesh 15 / beam 18
+      / plate 9 + type + coordinate embedding), per-graph linear attention
+      blocks, and mesh/beam decoders.  No graph relation is used for message
+      passing; graph membership only confines attention inside one sample.
+      Token order is mesh, beam, plate; outputs are sliced back in that order.
+    configs:
+      C1:
+        purpose: reference implementation defaults
+        arch: {hidden_dim: 128, n_states: 64, n_layers: 3, heads: 4,
+               dropout: 0.1, use_temperature: false, mlp_ratio: 2.0,
+               decoder_hidden_dims: [64, 32]}
+        training_overrides: {lr: 0.001, weight_decay: 0.0}
+      C2:
+        purpose: compact width / fewer states and layers (cost lower bound)
+        arch: {hidden_dim: 96, n_states: 32, n_layers: 2, heads: 4,
+               dropout: 0.05, use_temperature: false, mlp_ratio: 2.0,
+               decoder_hidden_dims: [48, 24]}
+        training_overrides: {lr: 0.001, weight_decay: 1.0e-5}
+      C3:
+        purpose: wider / deeper / more states (capacity upper bound)
+        arch: {hidden_dim: 192, n_states: 96, n_layers: 4, heads: 6,
+               dropout: 0.15, use_temperature: false, mlp_ratio: 2.0,
+               decoder_hidden_dims: [96, 48]}
+        training_overrides: {lr: 0.0005, weight_decay: 1.0e-4}
+      C4:
+        purpose: temperature variant with wider FFN and stronger dropout
+        arch: {hidden_dim: 160, n_states: 80, n_layers: 3, heads: 5,
+               dropout: 0.2, use_temperature: true, mlp_ratio: 3.0,
+               decoder_hidden_dims: [80, 40]}
+        training_overrides: {lr: 0.0007, weight_decay: 5.0e-5}
+
+  ridge_pod:
+    display_name: Ridge+POD
+    implementation: src.r2_baseline.ridge_pod
+    implementation_note: >-
+      Deterministic CPU model.  Train-only load-field POD, train-only design
+      POD and standardized ridge regression to separate displacement / force
+      POD coefficients.  Constant fixed-template columns are centered and
+      zero-variance directions are not amplified.
+    input:
+      load_pod_rank: 48
+      design_pod_rank: 12
+      standardize_features: true
+      include_load_summary: false
+    solver: {name: Ridge, solver: cholesky, tol: 1.0e-8, fit_intercept: true}
+    randomized_svd: {random_state: 20261213, n_iter: 7, n_oversamples: 10}
+    configs:
+      C1: {rank: 32, alpha: 1.0, purpose: rank lower bound / weak regularization}
+      C2: {rank: 32, alpha: 100.0, purpose: rank lower bound / strong regularization}
+      C3: {rank: 64, alpha: 1.0, purpose: rank upper bound / weak regularization}
+      C4: {rank: 64, alpha: 100.0, purpose: rank upper bound / strong regularization}
