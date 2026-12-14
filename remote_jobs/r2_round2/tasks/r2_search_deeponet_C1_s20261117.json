@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round2-task-v1",
+  "task_id": "r2_search_deeponet_C1_s20261117",
+  "batch_id": "round2_r2_search_20261214",
+  "stage": "search",
+  "model": "deeponet",
+  "config_id": "C1",
+  "config_sha256": "91e5dbbbb7444b3b6af37b210bfa8122a4fb5e44256f9bc404d7d805d43cc3da",
+  "seed": 20261117,
+  "physical_gpu": 0,
+  "worker_type": "gpu",
+  "queue_order": 0,
+  "deterministic": false
+}

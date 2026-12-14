@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round2-task-v1",
+  "task_id": "r2_search_xgboost_C4_s20261117",
+  "batch_id": "round2_r2_search_20261214",
+  "stage": "search",
+  "model": "xgboost",
+  "config_id": "C4",
+  "config_sha256": "637cd749b2838e0caaa6d9b2e4449553f6bcf27b64cec8e1c7215ba3abcd2ccc",
+  "seed": 20261117,
+  "physical_gpu": null,
+  "worker_type": "cpu",
+  "queue_order": 3,
+  "deterministic": false
+}

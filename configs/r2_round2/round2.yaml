@@ -1,0 +1,97 @@
+# T3 R2 round-2 baseline preparation (2026-12-14). NOT formally executed.
+schema: r2-round2-config-v1
+version: t3_r2_round2_20261214
+status: prepared_not_executed
+formal_training_authorized: false
+
+data:
+  topology: T3
+  development_roles: [train, val_design, val_load, val_joint]
+  train_count: 4655
+  val_counts: {val_design: 475, val_load: 637, val_joint: 65}
+  expected_dataset_manifest_sha256: 19cf7dbd394fa34034d960427ab4bf93d97b5e26db08432dae52795424096e65
+  expected_t3_stats_sha256: 91d7ec9e2ba86b58e102999550cc51f36c77a9666786b46e3396bc8a442121df
+
+pod:
+  design_rank: 12
+  load_rank: 48
+  max_output_rank: 64
+  randomized_svd: {random_state: 20261213, n_iter: 7, n_oversamples: 10}
+  decomposition: separate disp/force bases, mean-centred normalized labels
+  feature_standardization: train-only mean/scale
+
+training:
+  seeds: [20261117, 20261118, 20261119]
+  deterministic_models: [histgb]
+  neural_epochs: 200
+  early_stopping_patience: 15
+  min_delta: 0.0
+  batch_size: 8
+  val_batch_size: 8
+  selection_metric: mean_of_three_slice_graph_equal_task_equal_component_equal_normalized_mse
+  selection_tie_break: earliest_epoch
+  config_selection_tie_break: lowest_config_id
+  threads_per_process: 1
+
+models:
+  extratrees:
+    display_name: ExtraTrees+POD
+    implementation: src.r2_round2.trees
+    source_note: sklearn.ensemble.ExtraTreesRegressor multi-output, project POD adaptation
+    fixed: {n_estimators: 200, max_features: 1.0, bootstrap: false,
+            criterion: squared_error, n_jobs: 1}
+    configs:
+      C1: {rank: 32, scheme: A, params: {max_depth: 16, min_samples_leaf: 2}}
+      C2: {rank: 32, scheme: B, params: {max_depth: null, min_samples_leaf: 1}}
+      C3: {rank: 64, scheme: A, params: {max_depth: 16, min_samples_leaf: 2}}
+      C4: {rank: 64, scheme: B, params: {max_depth: null, min_samples_leaf: 1}}
+
+  xgboost:
+    display_name: XGBoost+POD
+    implementation: src.r2_round2.trees
+    source_note: xgboost.XGBRegressor per task per coefficient, CPU hist
+    fixed: {n_estimators: 160, learning_rate: 0.05, subsample: 0.85,
+            colsample_bytree: 0.85, reg_lambda: 1.0, reg_alpha: 0.0,
+            objective: reg:squarederror, tree_method: hist, n_jobs: 1}
+    configs:
+      C1: {rank: 32, scheme: A, params: {max_depth: 4, min_child_weight: 3}}
+      C2: {rank: 32, scheme: B, params: {max_depth: 7, min_child_weight: 1}}
+      C3: {rank: 64, scheme: A, params: {max_depth: 4, min_child_weight: 3}}
+      C4: {rank: 64, scheme: B, params: {max_depth: 7, min_child_weight: 1}}
+
+  histgb:
+    display_name: HistGB+POD
+    implementation: src.r2_round2.trees
+    source_note: sklearn.ensemble.HistGradientBoostingRegressor per task per coefficient
+    deterministic: true
+    fixed: {max_iter: 160, learning_rate: 0.05, l2_regularization: 1.0,
+            early_stopping: false, loss: squared_error, max_features: 1.0,
+            random_state: 20261117}
+    configs:
+      C1: {rank: 32, scheme: A, params: {max_leaf_nodes: 15, min_samples_leaf: 20}}
+      C2: {rank: 32, scheme: B, params: {max_leaf_nodes: 31, min_samples_leaf: 10}}
+      C3: {rank: 64, scheme: A, params: {max_leaf_nodes: 15, min_samples_leaf: 20}}
+      C4: {rank: 64, scheme: B, params: {max_leaf_nodes: 31, min_samples_leaf: 10}}
+
+  deeponet:
+    display_name: DeepONet
+    implementation: src.r2_round2.deeponet_model
+    source_note: fixed-template full-field multi-output Branch-Trunk DeepONet adaptation
+    fixed:
+      hidden_dim: 128
+      hidden_layers: 3
+      activation: gelu
+      dropout: 0.0
+      optimizer: Adam
+      weight_decay: 1.0e-5
+      grad_clip: 5.0
+      scheduler: none
+      precision: fp32
+      batch_size: 8
+      loss: sum_of_two_task_normalized_mse
+      seeds: [20261117, 20261118, 20261119]
+    configs:
+      C1: {p: 64, lr: 0.001}
+      C2: {p: 64, lr: 0.0003}
+      C3: {p: 128, lr: 0.001}
+      C4: {p: 128, lr: 0.0003}

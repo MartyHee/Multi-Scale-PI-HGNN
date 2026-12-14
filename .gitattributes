@@ -28,3 +28,5 @@
 
 # Frozen raw bytes must not be normalized by Git.
 *.raw binary
+
+remote_jobs/r2_round2/sync_manifest.json -text
