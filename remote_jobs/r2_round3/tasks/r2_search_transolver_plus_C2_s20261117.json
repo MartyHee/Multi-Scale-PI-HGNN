@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round3-task-v1",
+  "task_id": "r2_search_transolver_plus_C2_s20261117",
+  "batch_id": "round3_r3_search_20261215",
+  "stage": "search",
+  "model": "transolver_plus",
+  "config_id": "C2",
+  "config_sha256": "b5611e91d0f36d9b9631df6f7c741da789b825a633b5c9023f3a5ee1bed8dd76",
+  "seed": 20261117,
+  "physical_gpu": 2,
+  "worker_type": "gpu",
+  "queue_order": 1,
+  "deterministic": false
+}

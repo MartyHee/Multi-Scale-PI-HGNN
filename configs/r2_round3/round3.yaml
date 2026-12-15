@@ -1,0 +1,96 @@
+schema_version: r3-r2-20261215
+description: T3 R2 round-3 full-field baselines (GINO, Transolver, Transolver++; T3 adaptation)
+training:
+  seeds: [20261117, 20261118, 20261119]
+  epochs: 200
+  patience: 15
+  min_delta: 0.0
+  batch_size: 8
+  micro_batch_size: 8
+  val_batch_size: 8
+  optimizer: adam
+  weight_decay: 0.00001
+  grad_clip: 5.0
+  precision: fp32
+  scheduler: none
+  loss: normalized_mse_sum
+  seed_policy: fixed_seeds_per_selected_config
+  tie_break: earliest_epoch
+  config_tie_break: lowest_config_id
+  decoder_hidden_dims: [64, 32]
+  decoder_norm: layer
+  decoder_activation: gelu
+  dropout: 0.1
+models:
+  gino:
+    display_name: GINO
+    implementation: T3 adaptation of GINO (NeuralOperator, MIT); traceable pure-PyTorch GNO/FNO adaptation
+    source_note: local grid GNO input, 3D rFFT FNO, grid-to-query GNO output; T3 entity tokenizer and decoders
+    fixed:
+      radius_factor: 1.02
+      dropout: 0.1
+      gno_kernel_hidden: 32
+      fno_activation: gelu
+      fno_modes_note: modes are intended low-frequency bands; last axis uses real-FFT modes once
+      decoder_activation: gelu
+      decoder_norm: layer
+      decoder_hidden_dims: [64, 32]
+    configs:
+      C1:
+        grid: [48, 8, 6]
+        fno_width: 32
+        fno_layers: 3
+        modes: [12, 4, 4]
+        lr: 0.001
+      C2:
+        grid: [64, 10, 8]
+        fno_width: 32
+        fno_layers: 3
+        modes: [16, 6, 4]
+        lr: 0.001
+      C3:
+        grid: [64, 10, 8]
+        fno_width: 48
+        fno_layers: 3
+        modes: [16, 6, 4]
+        lr: 0.0005
+      C4:
+        grid: [64, 10, 8]
+        fno_width: 48
+        fno_layers: 4
+        modes: [16, 6, 4]
+        lr: 0.0005
+  transolver:
+    display_name: Transolver
+    implementation: T3 adaptation of Transolver original irregular-mesh Physics Attention (THUML, MIT)
+    source_note: two projections (slice x / aggregate fx), per-head learnable temperature, soft assignment, no Gumbel
+    fixed:
+      dropout: 0.1
+      mlp_ratio: 2.0
+      gumbel: off
+      decoder_activation: gelu
+      decoder_norm: layer
+      decoder_hidden_dims: [64, 32]
+    configs:
+      C1: {width: 64, layers: 4, heads: 4, slices: 32, lr: 0.001}
+      C2: {width: 64, layers: 4, heads: 4, slices: 64, lr: 0.001}
+      C3: {width: 128, layers: 4, heads: 8, slices: 64, lr: 0.0005}
+      C4: {width: 128, layers: 6, heads: 8, slices: 64, lr: 0.0005}
+  transolver_plus:
+    display_name: Transolver++
+    implementation: T3 adaptation of Transolver++ Eidetic Physics Attention (THUML, MIT)
+    source_note: single x projection, per-point per-head Ada-Temp floor 0.01, train-only Gumbel, mass denominator, single-card
+    fixed:
+      dropout: 0.1
+      mlp_ratio: 2.0
+      ada_temp: true
+      gumbel_mode: train_only
+      ada_temp_min: 0.01
+      decoder_activation: gelu
+      decoder_norm: layer
+      decoder_hidden_dims: [64, 32]
+    configs:
+      C1: {width: 64, layers: 4, heads: 4, slices: 32, lr: 0.001}
+      C2: {width: 64, layers: 4, heads: 4, slices: 64, lr: 0.001}
+      C3: {width: 128, layers: 4, heads: 8, slices: 64, lr: 0.0005}
+      C4: {width: 128, layers: 6, heads: 8, slices: 64, lr: 0.0005}

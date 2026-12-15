@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round3-task-v1",
+  "task_id": "r2_search_gino_C4_s20261117",
+  "batch_id": "round3_r3_search_20261215",
+  "stage": "search",
+  "model": "gino",
+  "config_id": "C4",
+  "config_sha256": "d0b780d7f8d141e1859a20b1b309321acbc7e6b693242b906f2587c3233eaac9",
+  "seed": 20261117,
+  "physical_gpu": 3,
+  "worker_type": "gpu",
+  "queue_order": 0,
+  "deterministic": false
+}
