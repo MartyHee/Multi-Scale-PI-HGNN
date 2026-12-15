@@ -1,0 +1,122 @@
+{
+  "base_sync_manifest": {
+    "expected_sha256": "b9e41315671657591c2ebf2584fc73394a4e2436fa10f33c71e6da0dfc66b14b",
+    "path": "remote_jobs/r2_round2/sync_manifest.json",
+    "preserved": true,
+    "sha256": "b9e41315671657591c2ebf2584fc73394a4e2436fa10f33c71e6da0dfc66b14b"
+  },
+  "created_utc": "2026-12-15T06:14:22Z",
+  "data_identity": {
+    "data_spec_sha256": "07e05f3845b45af16294b2b9a3a6c73eadafaa214e418989353be6223aa4bcad",
+    "dataset_manifest_sha256": "19cf7dbd394fa34034d960427ab4bf93d97b5e26db08432dae52795424096e65",
+    "loader_sha256": "44b23bbf83f524ab1f48fcf3911263f37cffe3f0ba64b5b1cfc95d3ac9e5628b",
+    "t3_stats_sha256": "91d7ec9e2ba86b58e102999550cc51f36c77a9666786b46e3396bc8a442121df"
+  },
+  "git_code": {
+    "files": [
+      {
+        "bytes": 920,
+        "path": "server_ops/r2_round2/reload/launch_deeponet_seed.sh",
+        "sha256_lf": "89262c65875ab5599415c9cabbb06d39f966f1202079f76a4f609610a2b91456"
+      },
+      {
+        "bytes": 808,
+        "path": "server_ops/r2_round2/reload/package_reload.sh",
+        "sha256_lf": "c477fb970835b01be97b6b00e1ddb70706fe1d1691f3a62c0c48017f4f3f08bf"
+      },
+      {
+        "bytes": 1071,
+        "path": "server_ops/r2_round2/reload/preflight_reload.sh",
+        "sha256_lf": "0e460f50b7a2266fc735e628393ff8fa26624e0c2ab980ea54a1568ef2dcaff6"
+      },
+      {
+        "bytes": 797,
+        "path": "server_ops/r2_round2/reload/run_reload_acceptance.sh",
+        "sha256_lf": "ddcfcf7ee00e146594ad6d1fd0baa9151432fb48b2d5caf030a145ff19c4a444"
+      },
+      {
+        "bytes": 562,
+        "path": "server_ops/r2_round2/reload/select_reload.sh",
+        "sha256_lf": "91a1b6ef542953a0b20c6e29d4edffed748bd93ed5e1fb749e125f6e443b94b2"
+      },
+      {
+        "bytes": 417,
+        "path": "server_ops/r2_round2/reload/verify_package_reload.sh",
+        "sha256_lf": "615997d3ade30fa97ff286b72b8431a47dc9e59ef8e55334de2c3702e96bc9db"
+      },
+      {
+        "bytes": 370,
+        "path": "server_ops/r2_round2/reload/verify_sync_reload.sh",
+        "sha256_lf": "2f4367a6abf8f965894717cb43eb47c177a1946608a1025eb80ab967926d0cea"
+      },
+      {
+        "bytes": 10308,
+        "path": "src/r2_round2/benchmark_eval_supplement.py",
+        "sha256_lf": "a1ac30ea2a7942c6f2b4887506cbcbcd557c7a6c8ae02dfd5808fd281e927c44"
+      },
+      {
+        "bytes": 4813,
+        "path": "src/r2_round2/make_seed_tasks_supplement.py",
+        "sha256_lf": "8114d20c9ac1cddc274447df51f381b0dffb249e1e5c53dce0e1f819fc55d816"
+      },
+      {
+        "bytes": 13798,
+        "path": "src/r2_round2/package_results_supplement.py",
+        "sha256_lf": "f3f52f711115c8e845eceb7e0f1c74c4986a7f27e7f14f7be00ec2a03ac2a8a1"
+      },
+      {
+        "bytes": 11352,
+        "path": "src/r2_round2/preflight_reload.py",
+        "sha256_lf": "5e53dc702fc26a155910bc9044be513638796a9b3479996547cd3671df285e76"
+      },
+      {
+        "bytes": 21717,
+        "path": "src/r2_round2/reload_acceptance.py",
+        "sha256_lf": "0f5325bfdc4d68227f637b5b537fab206c357750f320b05ea3a1faa0bcba0162"
+      },
+      {
+        "bytes": 8360,
+        "path": "src/r2_round2/select_supplement.py",
+        "sha256_lf": "4dca1aec8ee7f4d564dd77f4095901077277de00041cb438073220573bdd83e9"
+      },
+      {
+        "bytes": 12409,
+        "path": "src/r2_round2/supplement_common.py",
+        "sha256_lf": "ca78e38cf7411fe92ed40cb4511732c98c77db6e566d753545daa3c1c8be0f39"
+      },
+      {
+        "bytes": 52841,
+        "path": "src/r2_round2/supplement_eligibility.py",
+        "sha256_lf": "077347f522db4eae7d4fec57c322cf6ae32397b0f271008280afafce4c9a9ec9"
+      },
+      {
+        "bytes": 6946,
+        "path": "src/r2_round2/supplement_seed_launch.py",
+        "sha256_lf": "15fce9324a12839c1bed0688f7753e0b99b7551b9676b83ec74da58bce945f58"
+      },
+      {
+        "bytes": 2650,
+        "path": "src/r2_round2/sync_manifest_reload.py",
+        "sha256_lf": "b70c1d724829133bd06bec5baf3b610cfe57d6dba9b0aabcd79ef5aba90104eb"
+      },
+      {
+        "bytes": 39029,
+        "path": "src/r2_round2/verify_results_supplement.py",
+        "sha256_lf": "168e6fa53a2b1206ec65781e960b82fe737daf2111ee1f1d5cdc56b9455fd9bc"
+      },
+      {
+        "bytes": 5002,
+        "path": "src/r2_round2/verify_sync_reload.py",
+        "sha256_lf": "0cf412893701c0614e4ed227958415cd0229dc3ef2c341da81fd160cd0c6d2a0"
+      }
+    ],
+    "self_manifest": "remote_jobs/r2_round2/sync_manifest_reload_20261215.json",
+    "self_sha256_file": "remote_jobs/r2_round2/sync_manifest_reload_20261215.sha256"
+  },
+  "note": "minimal added-file sync manifest; original sync bytes preserved",
+  "round1_code_identity_sha256": "61db5f24aff8312c5c95f6d4f1fbe4bdab0ea226edf9d924998dc0cac9d9c457",
+  "round2_code_identity_sha256": "953cc6eba7223b59f265e6ff905a98eaf392275fead4a5532452f9bc660b5b6c",
+  "runtime_dependencies_changed": false,
+  "schema": "r2-round2-reload-sync-manifest-v1",
+  "tool_version": "r2-reload-supplement-v2"
+}
