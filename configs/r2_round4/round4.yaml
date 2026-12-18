@@ -1,0 +1,84 @@
+schema_version: r4-r2-20261218
+description: T3 R2 round-4 homogeneous GNN baselines (GCN, GraphSAGE, GAT, GATv2, GIN, ECC-MPNN; PyG 2.7.0 operators)
+training:
+  seeds: [20261117, 20261118, 20261119]
+  epochs: 200
+  patience: 15
+  min_delta: 0.0
+  batch_size: 8
+  micro_batch_size: 8
+  val_batch_size: 8
+  optimizer: adam
+  weight_decay: 0.00001
+  grad_clip: 5.0
+  precision: fp32
+  scheduler: none
+  loss: normalized_mse_sum
+  dropout: 0.1
+  activation: gelu
+  norm: layer
+  residual: true
+  head_hidden_dims: [64, 32]
+  tie_break: earliest_epoch
+  config_tie_break: lowest_config_id
+models:
+  gcn:
+    display_name: GCN
+    operator: GCNConv
+    implementation: PyG 2.7.0 GCNConv T3 homogeneous adaptation
+    fixed: {conv_add_self_loops: true, conv_cached: false, conv_normalize: true, conv_improved: false}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001}
+      C2: {width: 64, layers: 8, lr: 0.001}
+      C3: {width: 128, layers: 4, lr: 0.0005}
+      C4: {width: 128, layers: 8, lr: 0.0005}
+  graphsage:
+    display_name: GraphSAGE
+    operator: SAGEConv
+    implementation: PyG 2.7.0 SAGEConv mean + independent root mapping, T3 homogeneous adaptation
+    fixed: {aggr: mean, root_weight: true, normalize: false, project: false}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001}
+      C2: {width: 64, layers: 8, lr: 0.001}
+      C3: {width: 128, layers: 4, lr: 0.0005}
+      C4: {width: 128, layers: 8, lr: 0.0005}
+  gat:
+    display_name: GAT
+    operator: GATConv
+    implementation: PyG 2.7.0 GATConv original multi-head attention, T3 homogeneous adaptation
+    fixed: {head_dim: 16, concat: true, conv_add_self_loops: true, negative_slope: 0.2, conv_residual: false}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001, heads: 4}
+      C2: {width: 64, layers: 8, lr: 0.001, heads: 4}
+      C3: {width: 128, layers: 4, lr: 0.0005, heads: 8}
+      C4: {width: 128, layers: 8, lr: 0.0005, heads: 8}
+  gatv2:
+    display_name: GATv2
+    operator: GATv2Conv
+    implementation: PyG 2.7.0 GATv2Conv dynamic attention share_weights=false, T3 homogeneous adaptation
+    fixed: {head_dim: 16, concat: true, conv_add_self_loops: true, negative_slope: 0.2, share_weights: false, conv_residual: false}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001, heads: 4}
+      C2: {width: 64, layers: 8, lr: 0.001, heads: 4}
+      C3: {width: 128, layers: 4, lr: 0.0005, heads: 8}
+      C4: {width: 128, layers: 8, lr: 0.0005, heads: 8}
+  gin:
+    display_name: GIN
+    operator: GINConv
+    implementation: PyG 2.7.0 GINConv sum + learnable eps + 2-layer MLP, T3 homogeneous adaptation
+    fixed: {aggr: sum, train_eps: true, eps: 0.0, mlp_hidden: width}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001}
+      C2: {width: 64, layers: 8, lr: 0.001}
+      C3: {width: 128, layers: 4, lr: 0.0005}
+      C4: {width: 128, layers: 8, lr: 0.0005}
+  ecc_mpnn:
+    display_name: ECC-MPNN
+    operator: NNConv
+    implementation: PyG 2.7.0 NNConv ECC bottleneck adaptation (inner 24/32, full per-edge matrices, mean, root mapping)
+    fixed: {aggr: mean, root_weight: true, edge_feature_dims: 4, bottleneck: true, micro_batch_size: 1, gradient_checkpointing: true}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001, ecc_inner: 24}
+      C2: {width: 64, layers: 8, lr: 0.001, ecc_inner: 24}
+      C3: {width: 128, layers: 4, lr: 0.0005, ecc_inner: 32}
+      C4: {width: 128, layers: 8, lr: 0.0005, ecc_inner: 32}

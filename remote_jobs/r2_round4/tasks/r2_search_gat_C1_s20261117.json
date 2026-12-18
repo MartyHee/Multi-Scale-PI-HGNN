@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round4-task-v1",
+  "task_id": "r2_search_gat_C1_s20261117",
+  "batch_id": "round4_r4_search_20261218",
+  "stage": "search",
+  "model": "gat",
+  "config_id": "C1",
+  "config_sha256": "ba6095d3d64b6dd20b51844237ba6274050a8cd5e88310d019f84f0ca1e6233b",
+  "seed": 20261117,
+  "physical_gpu": 1,
+  "worker_type": "gpu",
+  "queue_order": 1,
+  "deterministic": false
+}

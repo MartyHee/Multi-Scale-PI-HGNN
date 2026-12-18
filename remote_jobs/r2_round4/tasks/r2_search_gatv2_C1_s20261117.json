@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round4-task-v1",
+  "task_id": "r2_search_gatv2_C1_s20261117",
+  "batch_id": "round4_r4_search_20261218",
+  "stage": "search",
+  "model": "gatv2",
+  "config_id": "C1",
+  "config_sha256": "19c5974835ac91a05a37be91cddab1459b924ea191245aa6c1b26ab9c62069d7",
+  "seed": 20261117,
+  "physical_gpu": 5,
+  "worker_type": "gpu",
+  "queue_order": 1,
+  "deterministic": false
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round4-task-v1",
+  "task_id": "r2_search_gcn_C4_s20261117",
+  "batch_id": "round4_r4_search_20261218",
+  "stage": "search",
+  "model": "gcn",
+  "config_id": "C4",
+  "config_sha256": "56fbb642283d4fe793e7c01c7c683be7512e72e84bedd0089d7bfd1c707963e7",
+  "seed": 20261117,
+  "physical_gpu": 3,
+  "worker_type": "gpu",
+  "queue_order": 0,
+  "deterministic": false
+}

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+TASK_ID="${1:?usage: run_task.sh <task_id>}"
+source "$(dirname "$0")/server_config.example.sh"
+cd "$PROJECT_ROOT"
+TASK_FILE="$R2_TASK_DIR/${TASK_ID}.json"
+[ -f "$TASK_FILE" ] || { echo "missing task file: $TASK_FILE" >&2; exit 2; }
+MODEL="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$TASK_FILE")"
+PHYS="$(python -c 'import json,sys; d=json.load(open(sys.argv[1])); print("" if d.get("physical_gpu") is None else d["physical_gpu"])' "$TASK_FILE")"
+[ -n "$PHYS" ] || { echo "round-4 task needs a physical GPU" >&2; exit 3; }
+case "$PHYS" in 0|1|2|3|4|5|6) ;; *) echo "bad GPU $PHYS (GPU7 forbidden)" >&2; exit 3;; esac
+if [ -n "${CUDA_VISIBLE_DEVICES:-}" ]; then
+  IFS=',' read -r -a _vis <<< "$CUDA_VISIBLE_DEVICES"
+  if [ "${#_vis[@]}" -eq 1 ] && [ "${_vis[0]}" != "$PHYS" ]; then
+    echo "CUDA_VISIBLE_DEVICES conflicts with task GPU $PHYS" >&2; exit 4
+  fi
+  _has=0; for _v in "${_vis[@]}"; do [ "$_v" = "$PHYS" ] && _has=1; done
+  [ "$_has" -eq 1 ] || { echo "task GPU $PHYS outside visible set" >&2; exit 4; }
+fi
+if [ -n "${R2_PHYSICAL_GPU:-}" ] && [ "$R2_PHYSICAL_GPU" != "$PHYS" ]; then
+  echo "R2_PHYSICAL_GPU conflicts with task GPU $PHYS" >&2; exit 4
+fi
+export CUDA_VISIBLE_DEVICES="$PHYS"
+export R2_PHYSICAL_GPU="$PHYS"
+export CUBLAS_WORKSPACE_CONFIG=:4096:8
+FREE="$(nvidia-smi --id="$PHYS" --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ' || true)"
+case "$FREE" in ''|*[!0-9]*) echo "cannot query free memory on GPU $PHYS" >&2; exit 5;; esac
+[ "$FREE" -ge "$R2_MIN_FREE_MIB" ] || { echo "GPU $PHYS free=${FREE} MiB too low" >&2; exit 5; }
+PREFLIGHT_JSON="${R2_PREFLIGHT_JSON:?set R2_PREFLIGHT_JSON from preflight.sh}"
+"$R2_PYTHON" -m src.r2_round4.preflight --validate-receipt "$PREFLIGHT_JSON" \
+  --task-file "$TASK_FILE" --batch "${R2_BATCH:-$PROJECT_ROOT/remote_jobs/r2_round4/batch_search.json}" \
+  --origin-batch "${R2_ORIGIN_BATCH:-$PROJECT_ROOT/remote_jobs/r2_round4/batch_search.json}" \
+  --task-dir "$R2_TASK_DIR" --runs-root "$R2_OUT_ROOT/runs" \
+  --selection-dir "$R2_SELECTION_DIR" --sync-manifest "$R2_SYNC_MANIFEST" \
+  --physical-gpu "$PHYS" >/dev/null || { echo "preflight receipt validation failed" >&2; exit 6; }
+exec "$R2_PYTHON" -m src.r2_round4.train_model --task-file "$TASK_FILE" \
+  --out-root "$R2_OUT_ROOT" --processed-root "$PROJECT_ROOT/processed" --device cuda:0
