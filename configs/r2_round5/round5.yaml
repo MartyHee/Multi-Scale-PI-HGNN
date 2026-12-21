@@ -1,0 +1,45 @@
+schema_version: r5-r2-20261221
+description: "T3 R2 round-5 mesh message passing and global graph baselines (MeshGraphNets, GraphGPS: RWSE+GINE+Performer)"
+training:
+  seeds: [20261117, 20261118, 20261119]
+  epochs: 200
+  patience: 15
+  min_delta: 0.0
+  batch_size: 8
+  micro_batch_size: 2
+  val_batch_size: 8
+  checkpoint_blocks: true
+  optimizer: adam
+  weight_decay: 0.00001
+  grad_clip: 5.0
+  precision: fp32
+  scheduler: none
+  loss: normalized_mse_sum
+  dropout: 0.1
+  activation: gelu
+  norm: layer
+  residual: true
+  head_hidden_dims: [64, 32]
+  tie_break: earliest_epoch
+  config_tie_break: lowest_config_id
+models:
+  meshgraphnets:
+    display_name: MeshGraphNets
+    operator: GraphNetBlock
+    implementation: "T3 static single-step MeshGraphNets Encode-Process-Decode adaptation; persistent edge hidden state, sum edge-to-receiver aggregation, two-hidden-layer ReLU MLPs with terminal LayerNorm; no dynamics/history/noise/remesh"
+    fixed: {local: GraphNetBlock, global_attention: none, edge_aggregation: sum, mlp_hidden_layers: 2, mlp_activation: relu, output_norm: layer, edge_state_update: old_plus_de, dropout_in_blocks: false, input_readout_dropout: 0.1, micro_batch_size: 2, checkpoint_blocks: true}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001}
+      C2: {width: 64, layers: 8, lr: 0.001}
+      C3: {width: 128, layers: 4, lr: 0.0005}
+      C4: {width: 128, layers: 8, lr: 0.0005}
+  graphgps:
+    display_name: GraphGPS
+    operator: GINEConv+Performer
+    implementation: "PyG 2.7.0 GPSConv T3 adaptation; local GINEConv (two-layer MLP, train_eps=true, 4-D edge_dim learned mapping), global Performer linear attention with fixed orthogonal projection buffers, RWSE steps 2..16, layer_norm mode=node, GELU, dropout 0.1"
+    fixed: {local: GINEConv, global_attention: Performer, rwse_steps: [2, 4, 6, 8, 10, 12, 14, 16], rwse_dim: 8, head_channels: 16, attn_internal_dropout: 0.0, norm: layer_norm, norm_mode: node, activation: gelu, dropout: 0.1, local_mlp_hidden_layers: 2, train_eps: true, edge_dim: 4, parallel_branches: true, micro_batch_size: 2, checkpoint_blocks: true}
+    configs:
+      C1: {width: 64, layers: 4, lr: 0.001, heads: 4}
+      C2: {width: 64, layers: 8, lr: 0.001, heads: 4}
+      C3: {width: 128, layers: 4, lr: 0.0005, heads: 8}
+      C4: {width: 128, layers: 8, lr: 0.0005, heads: 8}

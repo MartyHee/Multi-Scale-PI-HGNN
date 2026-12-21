@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round5-task-v1",
+  "task_id": "r5_search_meshgraphnets_C3_s20261117",
+  "batch_id": "round5_r5_search_20261221",
+  "stage": "search",
+  "model": "meshgraphnets",
+  "config_id": "C3",
+  "config_sha256": "79b5934bf0357d0e806ce6dac09a5eaa9c2ab76ed42236cf0c3013fb055c62a3",
+  "seed": 20261117,
+  "physical_gpu": 2,
+  "worker_type": "gpu",
+  "queue_order": 0,
+  "deterministic": false
+}

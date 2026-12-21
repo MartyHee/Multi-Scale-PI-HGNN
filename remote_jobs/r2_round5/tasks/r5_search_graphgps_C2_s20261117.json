@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round5-task-v1",
+  "task_id": "r5_search_graphgps_C2_s20261117",
+  "batch_id": "round5_r5_search_20261221",
+  "stage": "search",
+  "model": "graphgps",
+  "config_id": "C2",
+  "config_sha256": "f7fb43712ef6b8594716dcc2fea68e9546a1bda54b0df635e67f530fb4fd3498",
+  "seed": 20261117,
+  "physical_gpu": 5,
+  "worker_type": "gpu",
+  "queue_order": 0,
+  "deterministic": false
+}
