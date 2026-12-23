@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round6-task-v1",
+  "task_id": "r6_search_hgt_global_C2_s20261117",
+  "batch_id": "round6_r6_search_20261223",
+  "stage": "search",
+  "model": "hgt_global",
+  "config_id": "C2",
+  "config_sha256": "331a426db44a2e9fcadc1aceade5794d9126b83cd7101e14d967302578361fd9",
+  "seed": 20261117,
+  "physical_gpu": 2,
+  "worker_type": "gpu",
+  "queue_order": 1,
+  "deterministic": false
+}

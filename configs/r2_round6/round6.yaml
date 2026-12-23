@@ -1,0 +1,59 @@
+schema_version: r6-r2-20261223
+description: "T3 R2 round-6 heterogeneous baselines (R-GCN, HGT, HGT-global; six relations, ordered beam I/J readout, no geometric edge features)"
+training:
+  seeds: [20261117, 20261118, 20261119]
+  epochs: 200
+  patience: 15
+  min_delta: 0.0
+  batch_size: 8
+  micro_batch_size: 2
+  val_batch_size: 8
+  checkpoint_blocks: true
+  optimizer: adam
+  weight_decay: 0.00001
+  grad_clip: 5.0
+  precision: fp32
+  scheduler: none
+  loss: normalized_mse_sum
+  dropout: 0.1
+  activation: relu
+  decoder_activation: relu
+  norm: layer
+  decoder_norm: layer
+  residual: false
+  type_embedding: false
+  head_hidden_dims: [64, 32]
+  init_policy: shared_hgt_fork_rng_seed_v1
+  tie_break: earliest_epoch
+  config_tie_break: lowest_config_id
+models:
+  rgcn:
+    display_name: R-GCN
+    operator: RGCNConv
+    implementation: "PyG 2.7.0 RGCNConv T3 R2 adaptation; 6 relations, num_bases=None, num_blocks=None, aggr=mean, root_weight=True, bias=True, backend.use_segment_matmul=False"
+    fixed: {num_relations: 6, num_bases: null, num_blocks: null, aggr: mean, root_weight: true, bias: true, pyg_use_segment_matmul: false, type_embedding: false, edge_features: none, external_residual: false, layer_norm_shared_per_type: true, micro_batch_size: 2, checkpoint_blocks: true}
+    configs:
+      C1: {width: 96, layers: 4, lr: 0.001}
+      C2: {width: 128, layers: 3, lr: 0.001}
+      C3: {width: 128, layers: 4, lr: 0.0005}
+      C4: {width: 128, layers: 8, lr: 0.0005}
+  hgt:
+    display_name: HGT
+    operator: HGTConv
+    implementation: "PyG 2.7.0 HGTConv T3 R2 adaptation; 3 node types x 6 relations, shared per-type LayerNorm, internal skip, no global branch"
+    fixed: {metadata_node_types: 3, metadata_relations: 6, type_embedding: false, edge_features: none, external_residual: false, global_mode: off, layer_norm_shared_per_type: true, micro_batch_size: 2, checkpoint_blocks: true}
+    configs:
+      C1: {width: 96, layers: 4, lr: 0.001, heads: 4}
+      C2: {width: 128, layers: 3, lr: 0.001, heads: 4}
+      C3: {width: 128, layers: 4, lr: 0.0005, heads: 8}
+      C4: {width: 128, layers: 8, lr: 0.0005, heads: 8}
+  hgt_global:
+    display_name: HGT-global
+    operator: HGTConv+MeshGlobal
+    implementation: "Shared HGT implementation plus per-graph mesh-only global state: mean pool mesh_node, shared GRUCell across layers, linear projection, gated residual broadcast to mesh_node only; last gate bias -2; no cross-forward/micro-batch state"
+    fixed: {metadata_node_types: 3, metadata_relations: 6, type_embedding: false, edge_features: none, external_residual: false, global_mode: mesh_global, global_fusion: gated_residual, global_pool: mesh_node_mean, global_gate_last_bias: -2.0, global_init_seed_derivation: "((seed*1000003+97)%(2**31-1)) or 1", layer_norm_shared_per_type: true, micro_batch_size: 2, checkpoint_blocks: true}
+    configs:
+      C1: {width: 96, layers: 4, lr: 0.001, heads: 4}
+      C2: {width: 128, layers: 3, lr: 0.001, heads: 4}
+      C3: {width: 128, layers: 4, lr: 0.0005, heads: 8}
+      C4: {width: 128, layers: 8, lr: 0.0005, heads: 8}
