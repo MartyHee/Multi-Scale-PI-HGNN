@@ -1,0 +1,51 @@
+schema_version: r7-r2-20261227
+description: "T3 R2 round-7 regional context baselines (V3 and region-all; HGT shared backbone, 8 FPS regions, optional explicit regional load context, ordered beam I/J readout, no geometric edge features)"
+training:
+  seeds: [20261117, 20261118, 20261119]
+  epochs: 200
+  patience: 15
+  min_delta: 0.0
+  batch_size: 8
+  micro_batch_size: 2
+  val_batch_size: 8
+  checkpoint_blocks: true
+  optimizer: adam
+  weight_decay: 0.00001
+  grad_clip: 5.0
+  precision: fp32
+  scheduler: none
+  loss: normalized_mse_sum
+  dropout: 0.1
+  activation: relu
+  decoder_activation: relu
+  norm: layer
+  decoder_norm: layer
+  residual: false
+  type_embedding: false
+  head_hidden_dims: [64, 32]
+  init_policy: shared_hgt_context_load_fork_rng_seed_v1
+  tie_break: earliest_epoch
+  config_tie_break: lowest_config_id
+models:
+  v3:
+    display_name: V3
+    historical_name: hgt_ctx_entity
+    operator: HGTConv+RegionalContext
+    implementation: "PyG 2.7.0 HGTConv shared R6 backbone + legacy RegionalContext V3 (region_entity, K=8 FPS, q_mode=normal, load_mode=off, target=all); regional fusion after every layer"
+    fixed: {variant: region_entity, num_regions: 8, q_mode: normal, membership_mode: fps, load_mode: "off", load_injection_target: all, type_embedding: false, edge_features: none, external_residual: false, layer_norm_shared_per_type: true, micro_batch_size: 2, checkpoint_blocks: true, context_init_seed_offset: 193, load_branch_present: false}
+    configs:
+      C1: {width: 96, layers: 4, lr: 0.001, heads: 4}
+      C2: {width: 128, layers: 3, lr: 0.001, heads: 4}
+      C3: {width: 128, layers: 4, lr: 0.0005, heads: 8}
+      C4: {width: 128, layers: 8, lr: 0.0005, heads: 8}
+  region_all:
+    display_name: region-all
+    historical_name: v3_load_region
+    operator: HGTConv+RegionalContext+LoadContext
+    implementation: "PyG 2.7.0 HGTConv shared R6 backbone + legacy RegionalContext V3 (region_entity, K=8 FPS, q_mode=normal) + explicit regional load branch (load_mode=region, target=all, alpha shared scalar zero-init, added after FiLM before K/V for all three entity types)"
+    fixed: {variant: region_entity, num_regions: 8, q_mode: normal, membership_mode: fps, load_mode: "region", load_injection_target: all, alpha_init: 0.0, alpha_shared_across_layers: true, load_init_seed_offset: 7919, load_input_dim: 15, type_embedding: false, edge_features: none, external_residual: false, layer_norm_shared_per_type: true, micro_batch_size: 2, checkpoint_blocks: true, context_init_seed_offset: 193, load_branch_present: true}
+    configs:
+      C1: {width: 96, layers: 4, lr: 0.001, heads: 4}
+      C2: {width: 128, layers: 3, lr: 0.001, heads: 4}
+      C3: {width: 128, layers: 4, lr: 0.0005, heads: 8}
+      C4: {width: 128, layers: 8, lr: 0.0005, heads: 8}

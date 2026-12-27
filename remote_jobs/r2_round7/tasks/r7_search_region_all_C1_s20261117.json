@@ -1,0 +1,14 @@
+{
+  "schema": "r2-round7-task-v1",
+  "task_id": "r7_search_region_all_C1_s20261117",
+  "batch_id": "round7_r7_search_20261227",
+  "stage": "search",
+  "model": "region_all",
+  "config_id": "C1",
+  "config_sha256": "b81dad9d13d1c9b1990bd705917f7ce62c8686ec7fcf66a1a768d84d49c2a5e7",
+  "seed": 20261117,
+  "physical_gpu": 6,
+  "worker_type": "gpu",
+  "queue_order": 1,
+  "deterministic": false
+}
