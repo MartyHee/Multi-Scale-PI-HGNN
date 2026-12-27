@@ -107,8 +107,16 @@ EXPECTED_PARAMS = {
     ("v3", "C4"): 2014634, ("region_all", "C4"): 2049707,
 }
 EXPECTED_EXTRA_LOAD_PARAMS = {"C1": 20161, "C2": 35073, "C3": 35073, "C4": 35073}
+PREVIOUS_ROUND7_CODE_IDENTITY_SHA256 = "d4233db024d0b3decb3f109d51d40d40272d3489b2d5a83b25daf9f6aabea2d2"
+REGIONAL_INIT_SCHEMA = "r2-round7-regional-init-isolation-v2"
+PREFLIGHT_RECEIPT_SCHEMA = "r2-round7-preflight-receipt-v2"
+PREFLIGHT_VALIDATION_SCHEMA = "r2-round7-preflight-validation-v2"
+WINDOWS_REFERENCE_PROFILE_SHA256 = "13277a56c2ef1f3008e64b537d9f0e4916c598d696edfc476f50cd0c875808d5"
+SINGLE_ROUND_SIMULATION_PROFILE_SHA256 = "5f1e996d28a71378132daa4d616ac6c59bfe179e31b50a106d845a42bad355f6"
+INDEPENDENT_INIT_REFERENCE_SCHEMA = "r2-round7-independent-init-reference-v1"
 RUNTIME_NAMES = (
     "__init__.py", "paths.py", "geometry.py", "graph.py", "config.py", "models.py",
+    "init_reference.py",
     "training.py", "train_model.py", "reload_check.py", "select.py",
     "make_tasks.py", "make_seed_tasks.py", "package_results.py",
     "verify_package.py", "benchmark_eval.py", "diagnostic.py",

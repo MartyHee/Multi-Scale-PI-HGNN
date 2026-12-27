@@ -1,13 +1,13 @@
 """Round-6 local acceptance suite (R-GCN, HGT and HGT-global)."""
 from __future__ import annotations
-import argparse, copy, csv, io, json, math, os, shutil, socket, subprocess, sys, tarfile, tempfile, time
+import argparse, copy, csv, hashlib, io, json, math, os, shutil, socket, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 import numpy as np
 import torch
 from torch_geometric.data import HeteroData
 from . import benchmark_eval, config as cfg_mod, diagnostic, graph as graph_mod, models as model_mod
 from . import package_results, paths, preflight, reload_check, select, make_seed_tasks, verify_package, verify_sync
-from . import training, geometry as geom_mod
+from . import training, geometry as geom_mod, init_reference
 from src.r2_baseline import data as data_mod
 from src.r2_round3 import reload_check as r3_reload
 MODEL_ROOT = paths.MODEL_ROOT
@@ -2095,15 +2095,783 @@ def preflight_section(master, data, device):
     _check(checks, "server_shell_scripts_syntax_and_check_env_path", server_scripts_syntax)
     return checks
 
+def fix_section(master, data, device):
+    """Round-7 preflight-fix regression: independent init reference, strict
+    detail/consumer contract, synthetic platform/negative cases, real local
+    CPU+GPU0 preflight + receipt validation, 8-task dry-run, affected seed
+    entry, sync/LF and old-identity preservation."""
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    checks = {}
+    old_delivery = MODEL_ROOT.parent / "docs/research_reset_20261209/baseline_round7_r2_20261227"
+    old_receipt = old_delivery / "acceptance/preflight_server_local.json"
+    old_manifest = old_delivery / "sync_manifest.json"
+    old_sidecar = old_delivery / "sync_manifest.sha256"
+    old_receipt_sha_before = _sha(old_receipt) if old_receipt.is_file() else None
+
+    def independent_reference_vs_historical_and_frozen():
+        from src.models.baselines.hgt_regional import (
+            RegionalContext, derive_context_init_seed as hist_ctx_seed,
+            derive_load_init_seed as hist_load_seed)
+        init_reference.clear_cache()
+        cuda_before = torch.cuda.get_rng_state().clone() if torch.cuda.is_available() else None
+        cpu_before = torch.get_rng_state().clone()
+        with patch.object(torch.cuda, "manual_seed_all",
+                          wraps=torch.cuda.manual_seed_all) as hook:
+            rows = init_reference.independent_profile(master)
+        ref_cuda_calls = [call.args[0] if call.args else None for call in hook.call_args_list]
+        cpu_after = torch.get_rng_state().clone()
+        cuda_after = torch.cuda.get_rng_state().clone() if torch.cuda.is_available() else None
+        profile = init_reference.profile_sha256(rows)
+        detail = {}
+        ok = True
+        first_mismatch = None
+        for cid in paths.CONFIG_IDS:
+            rv = cfg_mod.resolve(master, "v3", cid)
+            rr = cfg_mod.resolve(master, "region_all", cid)
+            width = int(rv["width"])
+            for seed in paths.SEEDS:
+                ref = init_reference.reference_case(master, cid, seed)
+                pv = cfg_mod.build_model("v3", rv, init_seed=seed)
+                pr = cfg_mod.build_model("region_all", rr, init_seed=seed)
+                v_state = {k: v.detach().cpu().clone() for k, v in pv.state_dict().items()}
+                r_state = {k: v.detach().cpu().clone() for k, v in pr.state_dict().items()}
+                checks_row = {}
+                # R6 backbone + head keys/shapes/dtype/values/hash and per-tensor hash.
+                checks_row["production_backbone_vs_r6"] = (
+                    preflight._compare_states(
+                        preflight._backbone_state(v_state), ref["backbone_state"],
+                        "production_v3_backbone_vs_r6") is None and
+                    preflight._compare_states(
+                        preflight._backbone_state(r_state), ref["backbone_state"],
+                        "production_region_backbone_vs_r6") is None)
+                checks_row["production_hashes_vs_reference"] = (
+                    model_mod.backbone_state_sha256(pv) == ref["backbone_sha256"] and
+                    model_mod.backbone_state_sha256(pr) == ref["backbone_sha256"] and
+                    model_mod.legacy_context_state_sha256(pv.context) == ref["v3_context_local_sha256"] and
+                    model_mod.legacy_context_state_sha256(pr.context) == ref["region_all_context_local_sha256"] and
+                    model_mod.parameter_state_sha256(pv) == ref["v3_full_sha256"] and
+                    model_mod.parameter_state_sha256(pr) == ref["region_all_full_sha256"])
+                checks_row["production_context_vs_independent_per_tensor"] = (
+                    preflight._compare_states(
+                        preflight._local_context_state(v_state), ref["v3_context_state"],
+                        "production_v3_context_vs_independent") is None and
+                    preflight._compare_states(
+                        preflight._local_context_state(r_state), ref["region_all_context_state"],
+                        "production_region_context_vs_independent") is None)
+                frozen = paths.INITIAL_STATE_HASHES[f"{cid}_{seed}"]
+                checks_row["frozen_windows_hashes"] = (
+                    ref["backbone_sha256"] == frozen["hgt"] and
+                    ref["v3_context_local_sha256"] == frozen["context"] and
+                    ref["region_all_context_local_sha256"] == frozen["context_with_load"])
+                # Cross-verify per tensor against the local original historical RegionalContext.
+                hist_ok = True
+                for load, tag in ((False, "v3"), (True, "region_all")):
+                    with torch.random.fork_rng(devices=[]):
+                        torch.random.default_generator.manual_seed(hist_ctx_seed(seed))
+                        with patch.object(torch.cuda, "manual_seed_all", lambda *a, **k: None):
+                            hist = RegionalContext(
+                                width, 15, 18, 9, variant="region_entity", num_regions=8,
+                                q_mode="normal", membership_mode="fps",
+                                load_mode="region" if load else "off",
+                                load_init_seed=hist_load_seed(seed) if load else None,
+                                load_injection_target="all")
+                    hs = hist.state_dict()
+                    exp = ref["region_all_context_state" if load else "v3_context_state"]
+                    if set(hs) != set(exp):
+                        hist_ok = False; break
+                    for k in hs:
+                        if hs[k].dtype != exp[k].dtype or hs[k].shape != exp[k].shape or \
+                                not torch.equal(hs[k], exp[k]):
+                            hist_ok = False; break
+                    if not hist_ok:
+                        break
+                checks_row["historical_regional_context_per_tensor"] = bool(hist_ok)
+                checks_row["gate_and_alpha"] = (
+                    ref["gate_bias_minus_two"] and ref["v3_alpha"] is None and
+                    ref["region_all_alpha"] == 0.0 and
+                    float(preflight._local_context_state(v_state)["gate.bias"].abs().min()) == 2.0 and
+                    float(pr.context.alpha.detach().cpu().item()) == 0.0)
+                checks_row["branch_and_shared_keys"] = (
+                    ref["v3_only_context_keys"] == [] and
+                    ref["common_context_keys"] == ref["v3_context_keys"] and
+                    all(torch.equal(preflight._local_context_state(v_state)[k],
+                                    preflight._local_context_state(r_state)[k])
+                        for k in ref["common_context_keys"]))
+                row_ok = all(checks_row.values())
+                detail[f"{cid}_{seed}"] = checks_row
+                ok = ok and row_ok
+                if not row_ok and first_mismatch is None:
+                    first_mismatch = {"cid": cid, "seed": int(seed), **checks_row}
+        rng_ok = (not ref_cuda_calls and torch.equal(cpu_before, cpu_after) and
+                  (cuda_before is None or torch.equal(cuda_before, cuda_after)))
+        return {
+            "ok": bool(ok and rng_ok and profile == paths.WINDOWS_REFERENCE_PROFILE_SHA256 and
+                       profile == "13277a56c2ef1f3008e64b537d9f0e4916c598d696edfc476f50cd0c875808d5"),
+            "n_seeds": 12, "profile_sha256": profile,
+            "frozen_windows_profile": paths.WINDOWS_REFERENCE_PROFILE_SHA256,
+            "independent_reference_rng_preserved": bool(rng_ok),
+            "independent_reference_cuda_seed_calls": ref_cuda_calls,
+            "first_mismatch": first_mismatch, "details": detail,
+        }
+    _check(checks, "independent_init_reference_vs_historical_and_frozen_12", independent_reference_vs_historical_and_frozen)
+
+    fix_dir = MODEL_ROOT / "outputs/r2_round7/fix_preflight"
+    fix_dir.mkdir(parents=True, exist_ok=True)
+    receipt_path = fix_dir / "preflight_local_fix.json"
+
+    def local_preflight_cli_and_receipt_validation():
+        env = _gpu_env()
+        rc, out, err = _run([
+            "src.r2_round7.preflight", "--server", "--processed-root", str(paths.PROCESSED),
+            "--task-dir", str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+            "--batch", str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+            "--sync-manifest", str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json"),
+            "--json-out", str(receipt_path), "--replace"], env=env, timeout=1800)
+        rec = paths.read_json(receipt_path) if receipt_path.is_file() else {}
+        rgn = rec.get("checks", {}).get("regional_init_isolation", {}).get("detail", {})
+        rgn_probs = preflight._regional_init_detail_problems(rgn, master) if rgn else ["missing detail"]
+        rc2, out2, err2 = _run([
+            "src.r2_round7.preflight", "--validate-receipt", str(receipt_path),
+            "--batch", str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+            "--task-dir", str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+            "--sync-manifest", str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json")],
+            env=env, timeout=600)
+        valid = json.loads(out2) if out2.startswith("{") else {}
+        ok = bool(
+            rc == 0 and rc2 == 0 and rec.get("schema") == paths.PREFLIGHT_RECEIPT_SCHEMA and
+            rec.get("result") == "PASS" and rec.get("server_mode") is True and
+            rec.get("local_limited_resource") is False and
+            (rec.get("self_validation") or {}).get("result") == "PASS" and
+            rec.get("self_validation", {}).get("problems") == [] and
+            not rec.get("failed_checks") and not rgn_probs and
+            rgn.get("schema") == paths.REGIONAL_INIT_SCHEMA and rgn.get("ok") is True and
+            rgn.get("profile_classification") == "LOCAL_REFERENCE" and
+            rgn.get("observed_profile_sha256") == paths.WINDOWS_REFERENCE_PROFILE_SHA256 and
+            rgn.get("windows_frozen_reference", {}).get("all_match") is True and
+            rgn.get("windows_frozen_reference", {}).get("n_matched_seeds") == 12 and
+            rgn.get("independent_reference", {}).get("all_match") is True and
+            rgn.get("independent_reference", {}).get("n_matched_seeds") == 12 and
+            valid.get("schema") == paths.PREFLIGHT_VALIDATION_SCHEMA and
+            valid.get("result") == "PASS" and valid.get("problems") == [] and
+            paths.code_identity_sha() != paths.PREVIOUS_ROUND7_CODE_IDENTITY_SHA256)
+        return {
+            "ok": ok, "rc_preflight": rc, "rc_validate": rc2,
+            "receipt": str(receipt_path), "receipt_sha256": _sha(receipt_path) if receipt_path.is_file() else None,
+            "schema": rec.get("schema"), "result": rec.get("result"),
+            "self_validation": rec.get("self_validation"),
+            "regional_init_problems": rgn_probs[:5],
+            "profile_classification": rgn.get("profile_classification"),
+            "observed_profile_sha256": rgn.get("observed_profile_sha256"),
+            "windows_frozen_reference": rgn.get("windows_frozen_reference"),
+            "independent_reference": rgn.get("independent_reference"),
+            "required_free_memory": preflight.required_free_memory(receipt_path)
+            if receipt_path.is_file() else None,
+            "stdout": out[-300:], "stderr": err[-300:], "validate_stdout": out2[-300:],
+            "validate_stderr": err2[-300:],
+        }
+    _check(checks, "local_preflight_cli_gpu0_and_receipt_validation", local_preflight_cli_and_receipt_validation)
+
+    def regional_init_negative_matrix():
+        if not receipt_path.is_file():
+            return {"ok": False, "error": "local receipt missing"}
+        rec = paths.read_json(receipt_path)
+        rgn = copy.deepcopy(rec["checks"]["regional_init_isolation"]["detail"])
+
+        def probs(d):
+            return preflight._regional_init_detail_problems(d, master)
+
+        cases = {}
+        cases["control"] = {"ok": len(probs(rgn)) == 0}
+
+        def mutate_case(name, fn):
+            d = copy.deepcopy(rgn)
+            try:
+                fn(d)
+                p = probs(d)
+                cases[name] = {"ok": len(p) > 0, "problem_count": len(p),
+                               "first_problem": p[0][:300] if p else None}
+            except Exception as exc:  # noqa: BLE001
+                cases[name] = {"ok": False, "error": f"mutation error: {exc}"}
+
+        def seed_entry(d, cid="C1", seed="20261117"):
+            return d["configs"][cid]["per_seed"][seed]
+
+        def both_same_wrong(d):
+            se = seed_entry(d)
+            for part in ("v3_context", "region_all_context"):
+                se["observed_tensor_sha256"][part]["film_gamma.weight"] = "0" * 64
+        mutate_case("both_models_same_wrong_shared", both_same_wrong)
+
+        def only_v3_wrong(d):
+            seed_entry(d)["observed_tensor_sha256"]["v3_context"]["query_proj.weight"] = "0" * 64
+        mutate_case("only_v3_wrong", only_v3_wrong)
+
+        def only_region_wrong(d):
+            seed_entry(d)["observed_tensor_sha256"]["region_all_context"]["load_proj.weight"] = "0" * 64
+        mutate_case("only_region_all_wrong", only_region_wrong)
+
+        def wrong_seed_copy(d):
+            ps = d["configs"]["C1"]["per_seed"]
+            ps["20261117"] = copy.deepcopy(ps["20261118"])
+        mutate_case("wrong_seed_copy_other_seed_entry", wrong_seed_copy)
+
+        def wrong_seed_hashes(d):
+            se = seed_entry(d)
+            other = d["configs"]["C1"]["per_seed"]["20261118"]
+            for k in ("backbone_sha256", "v3_context_local_sha256",
+                      "region_all_context_local_sha256", "v3_full_sha256",
+                      "region_all_full_sha256"):
+                se[k] = other[k]
+        mutate_case("wrong_seed_hashes_only", wrong_seed_hashes)
+
+        def common_key_removed_both(d):
+            se = seed_entry(d)
+            for part in ("v3_context", "region_all_context"):
+                se["observed_tensor_sha256"][part].pop("film_gamma.weight", None)
+        mutate_case("common_key_removed_both", common_key_removed_both)
+
+        def branch_added_to_v3(d):
+            se = seed_entry(d)
+            se["observed_tensor_sha256"]["v3_context"]["load_mlp.0.weight"] = \
+                se["observed_tensor_sha256"]["region_all_context"]["load_mlp.0.weight"]
+        mutate_case("changed_branch_load_key_added_to_v3", branch_added_to_v3)
+
+        def branch_missing_region(d):
+            seed_entry(d)["observed_tensor_sha256"]["region_all_context"].pop("load_proj.bias", None)
+        mutate_case("changed_branch_region_key_missing", branch_missing_region)
+
+        def alpha_wrong(d):
+            seed_entry(d)["region_all_alpha"] = 0.01
+        mutate_case("alpha_wrong", alpha_wrong)
+
+        def gate_wrong(d):
+            seed_entry(d)["gate_bias_minus_two"] = False
+        mutate_case("gate_bias_flag_wrong", gate_wrong)
+
+        def profile_digest_tamper(d):
+            d["observed_profile_sha256"] = "0" * 64
+        mutate_case("tampered_observed_profile_digest", profile_digest_tamper)
+
+        def reference_digest_tamper(d):
+            d["independent_reference_profile_sha256"] = "0" * 64
+        mutate_case("tampered_reference_profile_digest", reference_digest_tamper)
+
+        def self_report_false(d):
+            seed_entry(d)["independent_reference"]["ok"] = False
+        mutate_case("modified_receipt_self_report_false", self_report_false)
+
+        def match_bool_false(d):
+            seed_entry(d)["reference_backbone_match"] = False
+        mutate_case("modified_receipt_match_bool_false", match_bool_false)
+
+        def windows_tamper(d):
+            d["windows_frozen_reference"]["n_matched_seeds"] = 12 if \
+                d["windows_frozen_reference"]["n_matched_seeds"] != 12 else 11
+        mutate_case("tampered_windows_summary", windows_tamper)
+
+        def incomplete_ref(d):
+            seed_entry(d).pop("independent_reference", None)
+        mutate_case("incomplete_reference_missing_block", incomplete_ref)
+
+        def incomplete_maps(d):
+            seed_entry(d).pop("observed_tensor_sha256", None)
+        mutate_case("incomplete_reference_missing_tensor_maps", incomplete_maps)
+
+        def incomplete_seed(d):
+            d["configs"]["C2"]["per_seed"].pop("20261118", None)
+        mutate_case("incomplete_reference_missing_seed", incomplete_seed)
+
+        def checks_false(d):
+            seed_entry(d)["independent_reference"]["checks"]["cpu_model_vs_gpu_readback_equal"] = False
+        mutate_case("independent_reference_check_false", checks_false)
+
+        # old receipt detail must be rejected (v1 schema).
+        old_rec = paths.read_json(old_receipt) if old_receipt.is_file() else {}
+        old_detail = old_rec.get("checks", {}).get("regional_init_isolation", {}).get("detail")
+        cases["old_receipt_detail_rejected"] = {
+            "ok": bool(preflight._regional_init_detail_problems(old_detail, master)), "problem_count":
+            len(preflight._regional_init_detail_problems(old_detail, master))}
+
+        # CLI validate-receipt on a tampered copy returns nonzero and prints FAIL.
+        bad = copy.deepcopy(rec)
+        bad["checks"]["regional_init_isolation"]["detail"]["configs"]["C1"]["per_seed"][
+            "20261117"]["observed_tensor_sha256"]["v3_context"]["query_proj.weight"] = "0" * 64
+        badp = fix_dir / "preflight_local_fix_tampered_copy.json"
+        paths.write_json_atomic(badp, bad)
+        rc_bad, so_bad, se_bad = _run([
+            "src.r2_round7.preflight", "--validate-receipt", str(badp),
+            "--batch", str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+            "--task-dir", str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+            "--sync-manifest", str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json")],
+            env=_gpu_env(), timeout=600)
+        cases["cli_tampered_receipt_nonzero"] = {
+            "ok": bool(rc_bad != 0 and '"result": "FAIL"' in so_bad),
+            "rc": rc_bad, "stdout": so_bad[-300:], "stderr": se_bad[-200:]}
+        # A non-server expected skip embedded in a server receipt must be rejected.
+        skip_rec = copy.deepcopy(rec)
+        skip_rec["checks"]["forward_backward_gpu"] = {
+            "ok": True, "skipped": True, "skip_reason": "non-server preflight",
+            "detail": {"skipped": "non-server preflight"}}
+        vargs = SimpleNamespace(batch=str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+                                task_dir=str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+                                sync_manifest=str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json"),
+                                task_file=None, physical_gpu=None, origin_batch=None,
+                                selection_dir=None, runs_root=None)
+        vskip = preflight._validate_receipt_record(skip_rec, vargs, master)
+        cases["server_receipt_skipped_check_rejected"] = {
+            "ok": bool(vskip.get("result") == "FAIL" and
+                       any("skipped" in p for p in vskip.get("problems", []))),
+            "problems": vskip.get("problems", [])[:3]}
+        ok = all(v.get("ok") for v in cases.values())
+        return {"ok": ok, "cases": cases}
+    _check(checks, "regional_init_negative_matrix_consumer", regional_init_negative_matrix)
+
+    def receipt_integrity_guard_35_negatives_and_generation():
+        """Review.py negative copies (23 missing details + 5 detail variants +
+        7 receipt-field cases = 35) against the new real receipt, CLI missing
+        detail nonzero, and producer/read paths."""
+        if not receipt_path.is_file():
+            return {"ok": False, "error": "local receipt missing"}
+        rec = paths.read_json(receipt_path)
+        a = SimpleNamespace(
+            batch=str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+            task_dir=str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+            sync_manifest=str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json"),
+            task_file=None, physical_gpu=None, origin_batch=None,
+            selection_dir=None, runs_root=None)
+
+        def validate(obj, producing=False):
+            return preflight._validate_receipt_record(obj, a, master, _producing=producing)
+
+        cases = {}
+        control = validate(rec)
+        cases["control"] = {"ok": control.get("result") == "PASS",
+                            "result": control.get("result"),
+                            "problems": control.get("problems", [])[:3]}
+
+        def negative(name, mutate):
+            obj = copy.deepcopy(rec)
+            mutate(obj)
+            res = validate(obj)
+            cases[name] = {"ok": res.get("result") == "FAIL",
+                           "result": res.get("result"),
+                           "problems": res.get("problems", [])[:3]}
+
+        for name in preflight.REQUIRED_CHECKS:
+            negative("drop_" + name, lambda x, n=name: x["checks"][n].pop("detail"))
+        for label, value in (("null", None), ("list", []), ("text", "ok"),
+                             ("empty", {}), ("inner_false", {"ok": False})):
+            negative(label, lambda x, v=value: x["checks"]["regional_init_isolation"].update(detail=v))
+        negative("fixture", lambda x: x.update(fixture=True))
+        negative("missing_self", lambda x: x.pop("self_validation"))
+        negative("self_null", lambda x: x.update(self_validation=None))
+        negative("wrong_self_schema", lambda x: x["self_validation"].update(schema="v1"))
+        negative("failed", lambda x: x.update(failed_checks=[{"name": "regional_init_isolation"}]))
+        negative("skipped", lambda x: x.update(skipped_checks=["forward_backward_gpu"]))
+        negative("all_detail_missing", lambda x: x.update(
+            checks={n: {"ok": True} for n in preflight.REQUIRED_CHECKS}))
+        negative_names = [k for k in cases if k != "control"]
+
+        # CLI: missing regional_init_isolation.detail must return nonzero FAIL;
+        # complete receipt remains PASS.
+        bad = copy.deepcopy(rec)
+        bad["checks"]["regional_init_isolation"].pop("detail")
+        badp = fix_dir / "preflight_local_fix_missing_init_detail.json"
+        paths.write_json_atomic(badp, bad)
+        cmd_tail = [
+            "--batch", a.batch, "--task-dir", a.task_dir, "--sync-manifest", a.sync_manifest]
+        rc_bad, so_bad, se_bad = _run(
+            ["src.r2_round7.preflight", "--validate-receipt", str(badp)] + cmd_tail,
+            env=_gpu_env(), timeout=600)
+        rc_full, so_full, se_full = _run(
+            ["src.r2_round7.preflight", "--validate-receipt", str(receipt_path)] + cmd_tail,
+            env=_gpu_env(), timeout=600)
+        cli_bad_ok = bool(rc_bad != 0 and '"result": "FAIL"' in so_bad and
+                          "detail missing" in so_bad)
+        cli_full_ok = bool(rc_full == 0 and '"result": "PASS"' in so_full)
+
+        # Producer only: missing self_validation is allowed during production;
+        # missing required detail is still rejected.
+        tmp = copy.deepcopy(rec)
+        tmp.pop("self_validation", None)
+        producer_ok = validate(tmp, producing=True)
+        tmp_bad = copy.deepcopy(tmp)
+        tmp_bad["checks"]["regional_init_isolation"].pop("detail")
+        producer_missing = validate(tmp_bad, producing=True)
+
+        # Actual generator write path: normal full checks write PASS that reads
+        # back PASS; missing regional_init detail writes FAIL, never PASS.
+        fargs = SimpleNamespace(
+            server=True, _task_ids=rec.get("task_ids", []), batch=a.batch,
+            sync_manifest=a.sync_manifest, task_dir=a.task_dir, task_file=None,
+            physical_gpu=None, origin_batch=None, selection_dir=None, runs_root=None)
+        out_ok = fix_dir / "gen_ok_receipt.json"
+        out_bad = fix_dir / "gen_missing_detail_receipt.json"
+        checks_full = copy.deepcopy(rec["checks"])
+        gen_env = {"R2_PHYSICAL_GPU": "0", "CUDA_VISIBLE_DEVICES": "0"}
+        try:
+            with patch.dict(os.environ, gen_env):
+                rec_gen_ok = preflight._finalize_preflight_receipt(
+                    fargs, copy.deepcopy(checks_full), master, out_ok, replace=True)
+            written_ok = paths.read_json(out_ok) if out_ok.is_file() else {}
+            read_ok = validate(written_ok)
+            gen_ok = bool(
+                rec_gen_ok.get("result") == "PASS" and
+                rec_gen_ok.get("self_validation", {}).get("result") == "PASS" and
+                written_ok.get("result") == "PASS" and read_ok.get("result") == "PASS")
+            gen_ok_detail = {"generated": rec_gen_ok.get("result"),
+                             "self_validation": rec_gen_ok.get("self_validation"),
+                             "written": written_ok.get("result"), "read_back": read_ok}
+        except Exception as exc:  # noqa: BLE001
+            gen_ok = False
+            gen_ok_detail = {"error": f"{type(exc).__name__}: {exc}"}
+        checks_bad = copy.deepcopy(checks_full)
+        checks_bad["regional_init_isolation"].pop("detail")
+        try:
+            with patch.dict(os.environ, gen_env):
+                rec_gen_bad = preflight._finalize_preflight_receipt(
+                    fargs, checks_bad, master, out_bad, replace=True)
+            written_bad = paths.read_json(out_bad) if out_bad.is_file() else {}
+            raw_bad = out_bad.read_text(encoding="utf-8") if out_bad.is_file() else ""
+            sv_bad = rec_gen_bad.get("self_validation") or {}
+            gen_bad_ok = bool(
+                rec_gen_bad.get("result") == "FAIL" and sv_bad.get("result") == "FAIL" and
+                written_bad.get("result") == "FAIL" and '"result": "PASS"' not in raw_bad and
+                any("detail missing" in p or "regional_init_isolation" in p
+                    for p in sv_bad.get("problems", [])))
+            gen_bad_detail = {"generated": rec_gen_bad.get("result"),
+                              "self_validation": sv_bad,
+                              "written": written_bad.get("result"),
+                              "pass_string_absent": '"result": "PASS"' not in raw_bad}
+        except Exception as exc:  # noqa: BLE001
+            gen_bad_ok = False
+            gen_bad_detail = {"error": f"{type(exc).__name__}: {exc}"}
+
+        ok = bool(
+            control.get("result") == "PASS" and len(negative_names) == 35 and
+            all(v.get("ok") is True for v in cases.values()) and
+            cli_bad_ok and cli_full_ok and
+            producer_ok.get("result") == "PASS" and producer_missing.get("result") == "FAIL" and
+            gen_ok and gen_bad_ok)
+        return {
+            "ok": ok, "n_tests_including_control": len(cases),
+            "n_negatives": len(negative_names),
+            "negative_results": {k: cases[k].get("result") for k in negative_names},
+            "negative_first_problems": {k: cases[k].get("problems", [])[:1] for k in negative_names},
+            "control": cases["control"],
+            "cli_missing_regional_init_detail": {"ok": cli_bad_ok, "rc": rc_bad,
+                                                 "stdout": so_bad[-400:], "stderr": se_bad[-200:]},
+            "cli_complete_receipt": {"ok": cli_full_ok, "rc": rc_full,
+                                     "stdout": so_full[-300:], "stderr": se_full[-200:]},
+            "producer_missing_self_allowed": producer_ok.get("result"),
+            "producer_missing_detail_rejected": producer_missing.get("result"),
+            "producer_missing_detail_problems": producer_missing.get("problems", [])[:3],
+            "generator_full_write_and_read": gen_ok_detail,
+            "generator_missing_detail_no_pass": gen_bad_detail,
+        }
+    _check(checks, "receipt_integrity_guard_35_negatives_and_generation",
+           receipt_integrity_guard_35_negatives_and_generation)
+
+    def regional_init_platform_rounding_independent_accepts():
+        if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+            return {"ok": False, "error": "local GPU0 single-visible synthetic requires exactly one GPU"}
+        original = torch.Tensor.uniform_
+
+        def single_round(t, lower=0., upper=1., *, generator=None):
+            if not (lower == -upper and t.dtype == torch.float32 and t.device.type == "cpu"):
+                return original(t, lower, upper, generator=generator)
+            b = float(torch.tensor(upper, dtype=t.dtype))
+            with torch.no_grad():
+                original(t, 0., 1., generator=generator)
+                t.copy_((2 * t.double() - 1) * b)
+            return t
+
+        init_reference.clear_cache()
+        try:
+            with patch.object(torch.Tensor, "uniform_", single_round):
+                detail = preflight._regional_init_isolation_preflight_check(master, "cuda:0")
+                probs_under = preflight._regional_init_detail_problems(detail, master)
+            init_reference.clear_cache()
+            probs_normal = preflight._regional_init_detail_problems(detail, master)
+            profile_ok = detail.get("observed_profile_sha256") == \
+                paths.SINGLE_ROUND_SIMULATION_PROFILE_SHA256 == \
+                "5f1e996d28a71378132daa4d616ac6c59bfe179e31b50a106d845a42bad355f6"
+            windows = detail.get("windows_frozen_reference", {})
+            per_seed = [se for cid in paths.CONFIG_IDS
+                        for se in detail["configs"][cid]["per_seed"].values()]
+            ok = bool(
+                detail.get("ok") is True and profile_ok and
+                detail.get("profile_classification") == "SINGLE_ROUND_SIMULATION" and
+                windows.get("all_match") is False and windows.get("n_matched_seeds") == 0 and
+                windows.get("n_backbone_match") == 0 and
+                detail.get("independent_reference", {}).get("all_match") is True and
+                detail.get("independent_reference", {}).get("n_matched_seeds") == 12 and
+                all(se.get("windows_frozen_reference_all_match") is False and
+                    se.get("independent_backbone_match") is True and
+                    se.get("independent_v3_context_match") is True and
+                    se.get("independent_region_all_context_with_load_match") is True
+                    for se in per_seed) and
+                probs_under == [] and len(probs_normal) > 0)
+            return {
+                "ok": ok, "scope": "hypothetical single-round uniform_ synthetic only; no server tensors",
+                "detail_ok": detail.get("ok"), "profile_classification": detail.get("profile_classification"),
+                "observed_profile_sha256": detail.get("observed_profile_sha256"),
+                "windows_frozen_reference": windows,
+                "independent_reference": detail.get("independent_reference"),
+                "consumer_under_same_platform_rounding_problems": None if probs_under == [] else probs_under[:3],
+                "consumer_under_normal_platform_rejected_count": len(probs_normal),
+                "first_normal_problem": probs_normal[0][:250] if probs_normal else None,
+            }
+        finally:
+            torch.Tensor.uniform_ = original
+            init_reference.clear_cache()
+    _check(checks, "regional_init_platform_rounding_independent_accepts", regional_init_platform_rounding_independent_accepts)
+
+    def inner_failure_nonzero_no_pass_receipt():
+        synthetic = {"schema": paths.REGIONAL_INIT_SCHEMA, "ok": False,
+                     "problems": [{"synthetic": "inner detail failure"}], "first_mismatch": {"tensor": "x"}}
+        checks_local = {}
+        r1 = preflight._check(checks_local, "regional_init_isolation", lambda: synthetic)
+        rec = preflight._preflight_record(SimpleNamespace(
+            server=True, _task_ids=[], batch=str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+            sync_manifest=str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json")), checks_local)
+        out = fix_dir / "synthetic_inner_failure_receipt.json"
+        args = SimpleNamespace(server=True, batch=str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+                               sync_manifest=str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json"),
+                               _task_ids=[], task_dir=str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+                               task_file=None, physical_gpu=None, origin_batch=None,
+                               selection_dir=None, runs_root=None, receipt=None)
+        try:
+            fin = preflight._finalize_preflight_receipt(args, checks_local, master, out, replace=True)
+            written = paths.read_json(out) if out.is_file() else {}
+            rc = 0 if fin.get("result") == "PASS" else 2
+        except Exception as exc:  # noqa: BLE001
+            fin = {"error": str(exc)}; written = {}; rc = 99
+        ok = bool(
+            r1 is False and checks_local["regional_init_isolation"]["ok"] is False and
+            "detail ok is not true" in checks_local["regional_init_isolation"].get("error", "") and
+            rec["result"] == "FAIL" and rec["failed_checks"] and
+            rc != 0 and fin.get("result") == "FAIL" and written.get("result") == "FAIL" and
+            (written.get("self_validation") or {}).get("result") == "FAIL" and
+            '"result": "PASS"' not in out.read_text(encoding="utf-8"))
+        # Explicit local non-server skip distinction.
+        checks_skip = {}
+        preflight._skip_check(checks_skip, "forward_backward_gpu")
+        a_local = SimpleNamespace(server=False, _task_ids=[],
+                                  batch=str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+                                  sync_manifest=str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json"))
+        a_server = SimpleNamespace(server=True, _task_ids=[],
+                                   batch=a_local.batch, sync_manifest=a_local.sync_manifest)
+        rec_local = preflight._preflight_record(a_local, checks_skip)
+        rec_server = preflight._preflight_record(a_server, checks_skip)
+        skip_ok = bool(
+            checks_skip["forward_backward_gpu"].get("ok") is True and
+            checks_skip["forward_backward_gpu"].get("skipped") is True and
+            rec_local["result"] == "PASS" and rec_local["skipped_checks"] == ["forward_backward_gpu"] and
+            rec_server["result"] == "FAIL" and
+            any(x.get("name") == "forward_backward_gpu" and "skipped" in x.get("error", "")
+                for x in rec_server["failed_checks"]))
+        return {"ok": bool(ok and skip_ok), "check_return": r1,
+                "check_error": checks_local["regional_init_isolation"].get("error"),
+                "record_result": rec["result"], "failed_checks": rec["failed_checks"],
+                "finalize_rc": rc, "written_result": written.get("result"),
+                "self_validation": written.get("self_validation"),
+                "non_server_skip_distinction": {
+                    "local_result": rec_local["result"], "local_skipped": rec_local["skipped_checks"],
+                    "server_result": rec_server["result"],
+                    "server_skipped_failed": [x for x in rec_server["failed_checks"]
+                                              if x.get("name") == "forward_backward_gpu"]}}
+    _check(checks, "preflight_detail_inner_failure_nonzero_no_pass_receipt", inner_failure_nonzero_no_pass_receipt)
+
+    def dry_run_8_and_seed_entry_contract():
+        if not receipt_path.is_file():
+            return {"ok": False, "error": "local receipt missing"}
+        env = _env()
+        env.pop("CUDA_VISIBLE_DEVICES", None); env.pop("R2_PHYSICAL_GPU", None)
+        p = subprocess.run([
+            sys.executable, "-B", "server_ops/r2_round7/launch_wave.py", "--dry-run",
+            "--batch", str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+            "--task-dir", str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+            "--runs-root", str(MODEL_ROOT / "outputs/r2_round7/fix_preflight/dry_runs"),
+            "--preflight-receipt", str(receipt_path)],
+            cwd=str(MODEL_ROOT), env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=600)
+        txt = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""
+        dry = json.loads(txt) if txt.startswith("{") else {}
+        expected = {str(i): [f"r7_search_{model}_C{4 - i // 2}_s20261117"]
+                    for i, model in enumerate(["v3", "region_all"] * 3 + ["v3"])}
+        dry_ok = bool(p.returncode == 0 and dry.get("initial_wave") == expected and
+                      dry.get("queued_after_first") == {"6": ["r7_search_region_all_C1_s20261117"]})
+        # Affected seed entry: positive validation of real make_seed_tasks output
+        # (must use r7_seed_* ids) with mocked selection validation, plus negatives.
+        tmp = Path(tempfile.mkdtemp(prefix="r7_seed_entry_"))
+        runs = tmp / "runs"; sel_dir = tmp / "selection"; task_dir = tmp / "tasks"
+        sel_dir.mkdir(parents=True); task_dir.mkdir(parents=True)
+        winners = {"v3": "C2", "region_all": "C3"}
+        selections = {}; sel_shas = {}
+        for model, cid in winners.items():
+            run_dir = runs / model / cid; (run_dir / "checkpoints").mkdir(parents=True)
+            man = run_dir / "run_manifest.json"; ck = run_dir / "checkpoints/best.pt"
+            man.write_text('{"fake":"manifest"}\n', encoding="utf-8")
+            ck.write_bytes(b"fake-checkpoint")
+            sel = {"status": "FROZEN", "model": model, "fixture": False,
+                   "selected_config_id": cid,
+                   "selected_config_sha256": cfg_mod.config_hash(cfg_mod.resolve(master, model, cid)),
+                   "selected_run_dir": str(run_dir),
+                   "selected_run_manifest_sha256": _sha(man),
+                   "selected_checkpoint_sha256": _sha(ck)}
+            sp = sel_dir / f"{model}.json"
+            paths.write_json_atomic(sp, sel)
+            selections[model] = sel; sel_shas[model] = _sha(sp)
+        tasks = make_seed_tasks.seed_tasks(master, selections, "round7_fix_seed_test",
+                                           sel_shas, allow_fixture=False)
+        for t in tasks:
+            paths.write_json_atomic(task_dir / f"{t['task_id']}.json", t)
+        bobj = {"schema": "r2-round7-batch-manifest-v1", "batch_id": "round7_fix_seed_test",
+                "stage": "seed", "tasks": tasks, "n_tasks": 4}
+        search_batch = str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json")
+        sargs = SimpleNamespace(origin_batch=search_batch, selection_dir=str(sel_dir),
+                                runs_root=str(runs), task_dir=str(task_dir),
+                                task_file=None, physical_gpu=None)
+        rec = paths.read_json(receipt_path)
+
+        def fake_validate_selection(sp, master_arg, model, runs_root, allow_fixture=False):
+            return {"selected_config_id": winners[model]}
+
+        with patch.object(preflight.select_mod, "validate_selection", side_effect=fake_validate_selection):
+            pos_probs = preflight._validate_seed_batch(sargs, master, bobj, rec)
+            negatives = {}
+            def neg(name, mut):
+                b = copy.deepcopy(bobj)
+                mut(b)
+                negatives[name] = {"ok": len(preflight._validate_seed_batch(sargs, master, b, rec)) > 0}
+            def r6_id(b):
+                b["tasks"][0]["task_id"] = b["tasks"][0]["task_id"].replace("r7_seed_", "r6_seed_")
+            neg("r6_prefix_id", r6_id)
+            neg("gpu7", lambda b: b["tasks"][0].__setitem__("physical_gpu", 7))
+            neg("wrong_queue_order", lambda b: b["tasks"][0].__setitem__("queue_order", 1))
+            neg("wrong_seed", lambda b: b["tasks"][0].__setitem__("seed", 20261117))
+            neg("wrong_config_sha", lambda b: b["tasks"][0].__setitem__("config_sha256", "0" * 64))
+            neg("wrong_selection_dep", lambda b: b["tasks"][0].__setitem__(
+                "depends_on_selection_sha256", "0" * 64))
+            neg("missing_task", lambda b: b.__setitem__("tasks", b["tasks"][:3]))
+        seed_ids = [t["task_id"] for t in tasks]
+        seed_ok = bool(
+            len(tasks) == 4 and all(x.startswith("r7_seed_") for x in seed_ids) and
+            sorted(seed_ids) == sorted([
+                "r7_seed_v3_C2_s20261118", "r7_seed_v3_C2_s20261119",
+                "r7_seed_region_all_C3_s20261118", "r7_seed_region_all_C3_s20261119"]) and
+            [int(t["physical_gpu"]) for t in tasks] == [0, 1, 2, 3] and
+            pos_probs == [] and all(v.get("ok") for v in negatives.values()))
+        shutil.rmtree(tmp, ignore_errors=True)
+        return {"ok": bool(dry_ok and seed_ok), "dry_rc": p.returncode,
+                "dry_initial": {k: v for k, v in dry.get("initial_wave", {}).items()},
+                "dry_queued": dry.get("queued_after_first"),
+                "seed_task_ids": seed_ids, "seed_positive_problems": pos_probs,
+                "seed_negatives": negatives,
+                "note": "r7_seed_* expected id fixed in _validate_seed_batch; mocked selection validation only"}
+    _check(checks, "dry_run_full_8_and_seed_entry_contract", dry_run_8_and_seed_entry_contract)
+
+    def sync_lf_and_old_identity_protection():
+        manifest = MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json"
+        sidecar = MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.sha256"
+        man = paths.read_json(manifest)
+        raw = manifest.read_bytes()
+        side = sidecar.read_text(encoding="utf-8").strip().split()
+        lf_bad = []
+        for item in man.get("git_code", {}).get("files", []) + man.get("runtime_dependencies", []):
+            p = MODEL_ROOT / item["path"]
+            if not p.is_file():
+                lf_bad.append([item["path"], "missing"]); continue
+            b = p.read_bytes().replace(b"\r\n", b"\n")
+            if hashlib.sha256(b).hexdigest() != item.get("sha256_lf") or len(b) != item.get("bytes"):
+                lf_bad.append([item["path"], "lf_sha_or_bytes"])
+        sidecar_ok = bool(len(side) == 2 and side[0] == hashlib.sha256(raw).hexdigest() and
+                          side[1] == "sync_manifest.json")
+        tmp_json = MODEL_ROOT / "outputs/r2_round7/fix_preflight/sync_verify_fix.json"
+        rc, out, err = _run(["src.r2_round7.verify_sync", "--manifest", str(manifest),
+                             "--json-out", str(tmp_json)], env=_env(), timeout=900)
+        vs = paths.read_json(tmp_json) if tmp_json.is_file() else {}
+        # Regression: LF-normalized tamper rejection / CRLF acceptance on a real entry copy.
+        probe_item = next(i for i in man["git_code"]["files"] if i["path"].endswith("init_reference.py"))
+        probe = MODEL_ROOT / "_tmp_lf_probe.sh"
+        try:
+            src = (MODEL_ROOT / probe_item["path"]).read_bytes()
+            probe.write_bytes(src.replace(b"\n", b"\r\n"))
+            ok_crlf, _ = verify_sync.file_entry_ok(probe, probe_item)
+            probe.write_bytes(src.replace(b"\n", b"\n", 1) + b"\n# tamper\n")
+            ok_tamper, _ = verify_sync.file_entry_ok(probe, probe_item)
+        finally:
+            if probe.exists():
+                probe.unlink()
+        old_manifest_sha = _sha(old_manifest) if old_manifest.is_file() else None
+        old_sidecar_sha = _sha(old_sidecar) if old_sidecar.is_file() else None
+        old_sums_ok = False
+        if (old_delivery / "SHA256SUMS.txt").is_file():
+            old_sums_ok = True
+            for line in (old_delivery / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                digest, rel = line.split(None, 1)
+                rel = rel.strip().lstrip("*")
+                p = old_delivery / rel
+                if not p.is_file() or _sha(p) != digest:
+                    old_sums_ok = False; break
+        old_identity_present = False
+        old_acc = old_delivery / "acceptance/acceptance.json"
+        if old_acc.is_file():
+            old_identity_present = paths.read_json(old_acc).get("code_identity_sha256") == \
+                paths.PREVIOUS_ROUND7_CODE_IDENTITY_SHA256
+        rc_old, so_old, se_old = _run([
+            "src.r2_round7.preflight", "--validate-receipt", str(old_receipt),
+            "--batch", str(MODEL_ROOT / "remote_jobs/r2_round7/batch_search.json"),
+            "--task-dir", str(MODEL_ROOT / "remote_jobs/r2_round7/tasks"),
+            "--sync-manifest", str(MODEL_ROOT / "remote_jobs/r2_round7/sync_manifest.json")],
+            env=_env(), timeout=600)
+        old_receipt_unchanged = (old_receipt_sha_before is None or
+                                 _sha(old_receipt) == old_receipt_sha_before)
+        code_now = paths.code_identity_sha()
+        ok = bool(
+            man.get("round7_code_identity_sha256") == code_now and
+            code_now != paths.PREVIOUS_ROUND7_CODE_IDENTITY_SHA256 and
+            sidecar_ok and not lf_bad and rc == 0 and vs.get("result") == "PASS" and
+            vs.get("n_git") == len(man["git_code"]["files"]) and
+            vs.get("n_runtime") == len(man["runtime_dependencies"]) and
+            ok_crlf is True and ok_tamper is False and
+            old_manifest_sha == "08b38c83eb4adfe2bf5421bd77790b06a7fae7460172f6e84e9ceb705e737670" and
+            old_sidecar_sha == "07ade4d35b98ed2e2454ea9350a8ff11ba536b443f91e9791ec5ad6e76d26a74" and
+            old_sums_ok and old_identity_present and old_receipt_unchanged and
+            rc_old != 0 and '"result": "FAIL"' in so_old)
+        return {
+            "ok": ok, "code_identity_sha256": code_now,
+            "previous_code_identity_sha256": paths.PREVIOUS_ROUND7_CODE_IDENTITY_SHA256,
+            "manifest_files": len(man["git_code"]["files"]),
+            "runtime_dependencies": len(man["runtime_dependencies"]),
+            "manifest_sha256_raw": hashlib.sha256(raw).hexdigest(),
+            "sidecar_sha256": _sha(sidecar), "sidecar_ok": sidecar_ok,
+            "lf_mismatches": lf_bad, "verify_sync_result": vs.get("result"),
+            "verify_sync_problems": vs.get("problems", [])[:3],
+            "crlf_copy_accepted": ok_crlf, "tamper_rejected": ok_tamper is False,
+            "old_manifest_sha256": old_manifest_sha, "old_sidecar_sha256": old_sidecar_sha,
+            "old_delivery_sha256sums_ok": old_sums_ok,
+            "old_accepted_code_identity_preserved": old_identity_present,
+            "old_receipt_unchanged": old_receipt_unchanged,
+            "old_receipt_cli_rc": rc_old, "old_receipt_cli_stdout": so_old[-300:],
+        }
+    _check(checks, "sync_manifest_lf_and_old_identity_protection", sync_lf_and_old_identity_protection)
+    return checks
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(); ap.add_argument("--section", default="all", choices=("all","core","train","resume","fixture","preflight"))
+    ap = argparse.ArgumentParser(); ap.add_argument("--section", default="all", choices=("all","core","train","resume","fixture","preflight","fix"))
     ap.add_argument("--out", default=None); ap.add_argument("--device", default=None); args = ap.parse_args(argv)
     SMOKE.mkdir(parents=True, exist_ok=True); master = cfg_mod.load_master(); data = data_mod.R2Data()
     device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
     secs = ["core","train","resume","fixture","preflight"] if args.section == "all" else [args.section]
     allc = {}; sections = {}; res = []; t0 = time.time()
     for sec in secs:
-        fn = {"core":core_section,"train":train_section,"resume":resume_section,"fixture":fixture_section,"preflight":preflight_section}[sec]
+        fn = {"core":core_section,"train":train_section,"resume":resume_section,"fixture":fixture_section,"preflight":preflight_section,"fix":fix_section}[sec]
         ch = fn(master, data, device)
         sections[sec] = {"n_checks": len(ch), "failed": [k for k, v in ch.items() if not v.get("ok")], "ok": all(v.get("ok") for v in ch.values())}
         allc.update({f"{sec}:{k}": v for k, v in ch.items()})

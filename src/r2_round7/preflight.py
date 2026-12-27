@@ -29,6 +29,7 @@ from unittest.mock import patch
 from . import config as cfg_mod
 from . import graph as graph_mod
 from . import geometry as geom_mod
+from . import init_reference as init_ref_mod
 from . import make_tasks
 from . import paths
 from . import reload_check
@@ -349,8 +350,85 @@ def _cuda_seed_call_args(hook):
     return [int(call.args[0]) if call.args else None for call in hook.call_args_list]
 
 
+EXPECTED_INIT_REFERENCE_CHECKS = (
+    "r6_backbone_keys_shapes_dtype_values_equal",
+    "r6_backbone_hash_equal",
+    "r7_backbone_equals_r6",
+    "same_machine_cpu_rebuild_equal",
+    "cpu_model_vs_gpu_readback_equal",
+    "v3_context_vs_independent_per_tensor_equal",
+    "region_all_context_vs_independent_per_tensor_equal",
+    "v3_context_keys_exact",
+    "region_all_context_keys_exact",
+    "common_context_equal_between_models",
+    "unique_context_key_sets_exact",
+    "gate_bias_minus_two",
+    "alpha_zero_v3_absent_region_fixed",
+    "full_state_hash_equal",
+    "finite_values",
+)
+
+
+def _state_copy(state_dict):
+    return {k: v.detach().cpu().clone() for k, v in state_dict.items()}
+
+
+def _backbone_state(state_dict):
+    return {k: v for k, v in state_dict.items() if not k.startswith("context.")}
+
+
+def _local_context_state(state_dict):
+    return {k[len("context."):]: v for k, v in state_dict.items() if k.startswith("context.")}
+
+
+def _compare_states(observed, reference, label):
+    if set(observed) != set(reference):
+        return {"label": label, "kind": "keys",
+                "missing": sorted(set(reference) - set(observed))[:8],
+                "extra": sorted(set(observed) - set(reference))[:8]}
+    for k in sorted(reference):
+        x, y = observed[k], reference[k]
+        if x.dtype != y.dtype or tuple(x.shape) != tuple(y.shape) or not torch.equal(x, y):
+            return {"label": label, "kind": "tensor", "tensor": k,
+                    "observed_sha256": init_ref_mod.tensor_sha256(x),
+                    "reference_sha256": init_ref_mod.tensor_sha256(y),
+                    "observed_dtype": str(x.dtype), "reference_dtype": str(y.dtype),
+                    "observed_shape": list(x.shape), "reference_shape": list(y.shape)}
+    return None
+
+
+def _gate_bias_minus_two(context_state, width):
+    b = context_state.get("gate.bias")
+    return bool(b is not None and tuple(b.shape) == (int(width),) and
+                torch.equal(b.detach().cpu(), torch.full_like(b.detach().cpu(), -2.0)))
+
+
+def _tensor_maps_equal(observed_state, reference_state, label):
+    obs_map = init_ref_mod.state_tensor_sha256_map(observed_state)
+    ref_map = init_ref_mod.state_tensor_sha256_map(reference_state)
+    if set(obs_map) != set(ref_map):
+        return False, {"label": label, "kind": "keys",
+                       "missing": sorted(set(ref_map) - set(obs_map))[:8],
+                       "extra": sorted(set(obs_map) - set(ref_map))[:8]}
+    for k in sorted(ref_map):
+        if obs_map[k] != ref_map[k]:
+            x, y = observed_state[k], reference_state[k]
+            return False, {"label": label, "kind": "tensor", "tensor": k,
+                           "observed_sha256": obs_map[k], "reference_sha256": ref_map[k],
+                           "observed_dtype": str(x.dtype), "reference_dtype": str(y.dtype),
+                           "observed_shape": list(x.shape), "reference_shape": list(y.shape)}
+    return True, None
+
+
 def _regional_init_isolation_preflight_check(master, device="cuda:0"):
-    """GPU0 check: construction RNG isolation, reference hashes and paired dropout streams."""
+    """GPU0 check: construction RNG isolation, paired dropout streams, and
+    strict same-machine independent initial-state reference.
+
+    The frozen Windows reference is reported separately; it is never a
+    cross-platform byte-equality gate.  The launch gate is the independent
+    same-machine CPU reference (frozen R6 backbone + standalone context module)
+    plus CPU rebuild / GPU readback / per-tensor equality.
+    """
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
         raise RuntimeError("regional init isolation check requires exactly one visible CUDA GPU")
     device = str(device)
@@ -359,13 +437,19 @@ def _regional_init_isolation_preflight_check(master, device="cuda:0"):
     batch = _synthetic_hetero_batch(device)
     configs = {}
     all_ok = True
+    problems = []
+    observed_rows = {}
+    reference_rows = {}
+    windows_counts = {"backbone": 0, "v3_context": 0, "region_all_context": 0, "all": 0}
+    independent_ok_seeds = 0
+    overall_first_mismatch = None
     for cid in paths.CONFIG_IDS:
         r_v = cfg_mod.resolve(master, "v3", cid)
         r_r = cfg_mod.resolve(master, "region_all", cid)
         width = int(r_v["width"]); layers = int(r_v["layers"])
         per_seed = {}
         for seed in paths.SEEDS:
-            recs = {}
+            gpu = {}
             for name, resolved in (("v3", r_v), ("region_all", r_r)):
                 training_mod._seed(seed)
                 cpu_before = torch.get_rng_state().clone()
@@ -375,43 +459,256 @@ def _regional_init_isolation_preflight_check(master, device="cuda:0"):
                     net = cfg_mod.build_model(name, resolved, init_seed=seed).to(device)
                 cpu_after = torch.get_rng_state().clone()
                 cuda_after = torch.cuda.get_rng_state().clone()
-                recs[name] = {
+                gpu[name] = {
+                    "state": _state_copy(net.state_dict()),
+                    "alpha": model_mod.alpha_value(net),
                     "cpu_preserved": bool(torch.equal(cpu_before, cpu_after)),
                     "cuda_preserved": bool(torch.equal(cuda_before, cuda_after)),
                     "cuda_seed_calls": _cuda_seed_call_args(hook),
-                    "backbone_sha256": model_mod.backbone_state_sha256(net),
-                    "context_local_sha256": model_mod.legacy_context_state_sha256(net.context),
-                    "full_sha256": model_mod.parameter_state_sha256(net),
-                    "alpha": model_mod.alpha_value(net),
                 }
                 del net
-            ref = paths.INITIAL_STATE_HASHES[f"{cid}_{seed}"]
-            ref_ok = (recs["v3"]["backbone_sha256"] == ref["hgt"] == recs["region_all"]["backbone_sha256"] and
-                      recs["v3"]["context_local_sha256"] == ref["context"] and
-                      recs["region_all"]["context_local_sha256"] == ref["context_with_load"])
-            alpha_ok = recs["v3"]["alpha"] is None and recs["region_all"]["alpha"] == 0.0
-            calls = recs["v3"]["cuda_seed_calls"] + recs["region_all"]["cuda_seed_calls"]
-            seed_ok = (ref_ok and alpha_ok and not calls and
-                       recs["v3"]["cpu_preserved"] and recs["v3"]["cuda_preserved"] and
-                       recs["region_all"]["cpu_preserved"] and recs["region_all"]["cuda_preserved"] and
-                       recs["v3"]["backbone_sha256"] == recs["region_all"]["backbone_sha256"])
-            per_seed[str(seed)] = {
-                "ok": bool(seed_ok),
-                "backbone_sha256": recs["v3"]["backbone_sha256"],
-                "v3_context_local_sha256": recs["v3"]["context_local_sha256"],
-                "region_all_context_local_sha256": recs["region_all"]["context_local_sha256"],
-                "v3_full_sha256": recs["v3"]["full_sha256"],
-                "region_all_full_sha256": recs["region_all"]["full_sha256"],
-                "v3_alpha": recs["v3"]["alpha"], "region_all_alpha": recs["region_all"]["alpha"],
-                "reference_backbone_match": bool(recs["v3"]["backbone_sha256"] == ref["hgt"] and
-                                                 recs["region_all"]["backbone_sha256"] == ref["hgt"]),
-                "v3_reference_context_match": bool(recs["v3"]["context_local_sha256"] == ref["context"]),
-                "region_all_reference_context_with_load_match": bool(
-                    recs["region_all"]["context_local_sha256"] == ref["context_with_load"]),
-                "cpu_preserved": bool(recs["v3"]["cpu_preserved"] and recs["region_all"]["cpu_preserved"]),
-                "cuda_preserved": bool(recs["v3"]["cuda_preserved"] and recs["region_all"]["cuda_preserved"]),
-                "cuda_manual_seed_calls_during_construction": calls,
+            # Same-machine CPU rebuild (twice per model) and CPU vs GPU readback.
+            cpu_builds = {}
+            for name, resolved in (("v3", r_v), ("region_all", r_r)):
+                reps = []
+                for _rep in range(2):
+                    training_mod._seed(seed)
+                    cb = torch.get_rng_state().clone()
+                    gb = torch.cuda.get_rng_state().clone()
+                    with patch.object(torch.cuda, "manual_seed_all",
+                                      wraps=torch.cuda.manual_seed_all) as hook:
+                        net = cfg_mod.build_model(name, resolved, init_seed=seed)
+                    ce = torch.get_rng_state().clone()
+                    ge = torch.cuda.get_rng_state().clone()
+                    reps.append({
+                        "state": _state_copy(net.state_dict()),
+                        "alpha": model_mod.alpha_value(net),
+                        "cpu_preserved": bool(torch.equal(cb, ce)),
+                        "cuda_preserved": bool(torch.equal(gb, ge)),
+                        "cuda_seed_calls": _cuda_seed_call_args(hook),
+                    })
+                    del net
+                cpu_builds[name] = reps
+            # Independent reference build (CPU-only, CUDA state/calls recorded).
+            training_mod._seed(seed)
+            r_cpu_before = torch.get_rng_state().clone()
+            r_cuda_before = torch.cuda.get_rng_state().clone()
+            with patch.object(torch.cuda, "manual_seed_all",
+                              wraps=torch.cuda.manual_seed_all) as hook:
+                ref_case = init_ref_mod.reference_case(master, cid, seed)
+            ref_build = {
+                "cpu_preserved": bool(torch.equal(r_cpu_before, torch.get_rng_state())),
+                "cuda_preserved": bool(torch.equal(r_cuda_before, torch.cuda.get_rng_state())),
+                "cuda_seed_calls": _cuda_seed_call_args(hook),
             }
+            v3_state = gpu["v3"]["state"]
+            ra_state = gpu["region_all"]["state"]
+            v3_bb = _backbone_state(v3_state)
+            ra_bb = _backbone_state(ra_state)
+            v3_ctx = _local_context_state(v3_state)
+            ra_ctx = _local_context_state(ra_state)
+            ref_bb = ref_case["backbone_state"]
+            ref_v3 = ref_case["v3_context_state"]
+            ref_ra = ref_case["region_all_context_state"]
+            m_v3_bb = _compare_states(v3_bb, ref_bb, "v3_backbone_vs_r6")
+            m_ra_bb = _compare_states(ra_bb, ref_bb, "region_all_backbone_vs_r6")
+            m_bb_cross = _compare_states(v3_bb, ra_bb, "v3_vs_region_all_backbone")
+            m_v3_ctx = _compare_states(v3_ctx, ref_v3, "v3_context_vs_independent")
+            m_ra_ctx = _compare_states(ra_ctx, ref_ra, "region_all_context_vs_independent")
+            common_keys_ref = ref_case["common_context_keys"]
+            m_common_v3 = _compare_states(
+                {k: v3_ctx[k] for k in common_keys_ref if k in v3_ctx},
+                {k: ref_v3[k] for k in common_keys_ref}, "v3_common_vs_independent")
+            m_common_ra = _compare_states(
+                {k: ra_ctx[k] for k in common_keys_ref if k in ra_ctx},
+                {k: ref_v3[k] for k in common_keys_ref}, "region_all_common_vs_independent")
+            cpu_mismatches = []
+            for name in ("v3", "region_all"):
+                reps = cpu_builds[name]
+                m_rep = _compare_states(reps[0]["state"], reps[1]["state"],
+                                        f"{name}_cpu_rebuild_pair")
+                m_gpu = _compare_states(reps[0]["state"], gpu[name]["state"],
+                                        f"{name}_cpu_vs_gpu_readback")
+                if m_rep is not None:
+                    cpu_mismatches.append(m_rep)
+                if m_gpu is not None:
+                    cpu_mismatches.append(m_gpu)
+            v3_keys = sorted(v3_ctx)
+            ra_keys = sorted(ra_ctx)
+            v3_keys_ok = bool(v3_keys == ref_case["v3_context_keys"] == sorted(ref_v3))
+            ra_keys_ok = bool(ra_keys == ref_case["region_all_context_keys"] == sorted(ref_ra))
+            common_keys = sorted(set(v3_keys) & set(ra_keys))
+            v3_only = sorted(set(v3_keys) - set(ra_keys))
+            ra_only = sorted(set(ra_keys) - set(v3_keys))
+            common_ok = bool(common_keys == common_keys_ref and
+                             all(torch.equal(v3_ctx[k], ra_ctx[k]) for k in common_keys))
+            unique_ok = bool(v3_only == ref_case["v3_only_context_keys"] and
+                             ra_only == ref_case["region_all_only_context_keys"] and
+                             ref_case["v3_only_context_keys"] == [] and
+                             not any(k in ra_only for k in ("film_gamma.weight", "gate.bias",
+                                                            "query_proj.weight")))
+            gate_ok = bool(_gate_bias_minus_two(v3_ctx, width) and
+                           _gate_bias_minus_two(ra_ctx, width) and
+                           ref_case["gate_bias_minus_two"])
+            alpha_ok = bool(gpu["v3"]["alpha"] is None and gpu["region_all"]["alpha"] == 0.0 and
+                            cpu_builds["v3"][0]["alpha"] is None and
+                            cpu_builds["region_all"][0]["alpha"] == 0.0 and
+                            ref_case["v3_alpha"] is None and
+                            ref_case["region_all_alpha"] == 0.0)
+            finite_ok = bool(
+                all(torch.isfinite(v).all() for v in list(v3_state.values()) + list(ra_state.values()) +
+                    list(ref_bb.values()) + list(ref_v3.values()) + list(ref_ra.values())))
+            obs_backbone_hash = init_ref_mod.state_sha256(v3_bb)
+            obs_v3_ctx_hash = init_ref_mod.state_sha256(v3_ctx)
+            obs_ra_ctx_hash = init_ref_mod.state_sha256(ra_ctx)
+            obs_v3_full_hash = init_ref_mod.state_sha256(v3_state)
+            obs_ra_full_hash = init_ref_mod.state_sha256(ra_state)
+            full_equal = bool(
+                obs_backbone_hash == ref_case["backbone_sha256"] and
+                obs_v3_ctx_hash == ref_case["v3_context_local_sha256"] and
+                obs_ra_ctx_hash == ref_case["region_all_context_local_sha256"] and
+                obs_v3_full_hash == ref_case["v3_full_sha256"] and
+                obs_ra_full_hash == ref_case["region_all_full_sha256"] and
+                obs_backbone_hash == init_ref_mod.state_sha256(ra_bb))
+            checks = {
+                "r6_backbone_keys_shapes_dtype_values_equal": bool(m_v3_bb is None and m_ra_bb is None),
+                "r6_backbone_hash_equal": bool(obs_backbone_hash == ref_case["backbone_sha256"]),
+                "r7_backbone_equals_r6": bool(m_v3_bb is None and m_ra_bb is None and m_bb_cross is None),
+                "same_machine_cpu_rebuild_equal": bool(all(
+                    _compare_states(cpu_builds[n][0]["state"], cpu_builds[n][1]["state"],
+                                    f"{n}_cpu_rebuild") is None for n in ("v3", "region_all"))),
+                "cpu_model_vs_gpu_readback_equal": bool(all(
+                    _compare_states(cpu_builds[n][0]["state"], gpu[n]["state"],
+                                    f"{n}_cpu_vs_gpu") is None for n in ("v3", "region_all"))),
+                "v3_context_vs_independent_per_tensor_equal": bool(m_v3_ctx is None and
+                                                                   _compare_states({k: v3_ctx[k] for k in ref_v3 if k in v3_ctx}, ref_v3, "v3_ctx") is None),
+                "region_all_context_vs_independent_per_tensor_equal": bool(m_ra_ctx is None and
+                                                                           _compare_states({k: ra_ctx[k] for k in ref_ra if k in ra_ctx}, ref_ra, "ra_ctx") is None),
+                "v3_context_keys_exact": v3_keys_ok,
+                "region_all_context_keys_exact": ra_keys_ok,
+                "common_context_equal_between_models": bool(common_ok and m_common_v3 is None and m_common_ra is None),
+                "unique_context_key_sets_exact": unique_ok,
+                "gate_bias_minus_two": gate_ok,
+                "alpha_zero_v3_absent_region_fixed": alpha_ok,
+                "full_state_hash_equal": full_equal,
+                "finite_values": finite_ok,
+            }
+            mismatches = [m for m in (m_v3_bb, m_ra_bb, m_bb_cross, m_v3_ctx, m_ra_ctx,
+                                      m_common_v3, m_common_ra, *cpu_mismatches) if m is not None]
+            ref_internal_ok = bool(all(checks.values()) and v3_keys_ok and ra_keys_ok and
+                                   unique_ok and gate_ok and alpha_ok and finite_ok)
+            if ref_internal_ok:
+                independent_ok_seeds += 1
+            rng_ok = bool(
+                gpu["v3"]["cpu_preserved"] and gpu["v3"]["cuda_preserved"] and
+                gpu["region_all"]["cpu_preserved"] and gpu["region_all"]["cuda_preserved"] and
+                not gpu["v3"]["cuda_seed_calls"] and not gpu["region_all"]["cuda_seed_calls"] and
+                all(cpu_builds[n][r]["cpu_preserved"] and cpu_builds[n][r]["cuda_preserved"] and
+                    not cpu_builds[n][r]["cuda_seed_calls"]
+                    for n in ("v3", "region_all") for r in (0, 1)) and
+                ref_build["cpu_preserved"] and ref_build["cuda_preserved"] and
+                not ref_build["cuda_seed_calls"])
+            seed_ok = bool(ref_internal_ok and rng_ok)
+            w = paths.INITIAL_STATE_HASHES[f"{cid}_{seed}"]
+            w_bb = bool(obs_backbone_hash == w["hgt"])
+            w_v3 = bool(obs_v3_ctx_hash == w["context"])
+            w_ra = bool(obs_ra_ctx_hash == w["context_with_load"])
+            w_all = bool(w_bb and w_v3 and w_ra)
+            windows_counts["backbone"] += int(w_bb)
+            windows_counts["v3_context"] += int(w_v3)
+            windows_counts["region_all_context"] += int(w_ra)
+            windows_counts["all"] += int(w_all)
+            row_key = f"{cid}_{seed}"
+            observed_rows[row_key] = {
+                "hgt": obs_backbone_hash, "context": obs_v3_ctx_hash,
+                "context_with_load": obs_ra_ctx_hash}
+            reference_rows[row_key] = {
+                "hgt": ref_case["backbone_sha256"],
+                "context": ref_case["v3_context_local_sha256"],
+                "context_with_load": ref_case["region_all_context_local_sha256"]}
+            observed_tensor_maps = {
+                "backbone": init_ref_mod.state_tensor_sha256_map(v3_bb),
+                "v3_context": init_ref_mod.state_tensor_sha256_map(v3_ctx),
+                "region_all_context": init_ref_mod.state_tensor_sha256_map(ra_ctx),
+            }
+            if observed_tensor_maps != ref_case["tensor_sha256"] and not mismatches:
+                for part in ("backbone", "v3_context", "region_all_context"):
+                    if observed_tensor_maps[part] != ref_case["tensor_sha256"][part]:
+                        obs_map = observed_tensor_maps[part]
+                        ref_map = ref_case["tensor_sha256"][part]
+                        for key in sorted(set(ref_map) | set(obs_map)):
+                            if obs_map.get(key) != ref_map.get(key):
+                                mismatches.append({"label": part, "kind": "tensor", "tensor": key,
+                                                   "observed_sha256": obs_map.get(key),
+                                                   "reference_sha256": ref_map.get(key)})
+                                break
+                        break
+            ref_public = init_ref_mod.hashes_only(ref_case)
+            ref_public.update({
+                "ok": bool(ref_internal_ok),
+                "checks": checks,
+                "first_mismatch": mismatches[0] if mismatches else None,
+                "mismatches": mismatches,
+                "r6_frozen_identity": {
+                    "round6_code_identity_sha256": paths.ROUND6_CODE_IDENTITY_SHA256,
+                    "source": "frozen src.r2_round6 config.resolve + Round6HGT CPU build",
+                },
+            })
+            per_seed[str(seed)] = {
+                "ok": seed_ok,
+                "backbone_sha256": obs_backbone_hash,
+                "v3_context_local_sha256": obs_v3_ctx_hash,
+                "region_all_context_local_sha256": obs_ra_ctx_hash,
+                "v3_full_sha256": obs_v3_full_hash,
+                "region_all_full_sha256": obs_ra_full_hash,
+                "v3_alpha": gpu["v3"]["alpha"], "region_all_alpha": gpu["region_all"]["alpha"],
+                "observed_tensor_sha256": observed_tensor_maps,
+                "independent_reference": ref_public,
+                "reference_backbone_match": bool(obs_backbone_hash == ref_case["backbone_sha256"]),
+                "v3_reference_context_match": bool(obs_v3_ctx_hash == ref_case["v3_context_local_sha256"]),
+                "region_all_reference_context_with_load_match": bool(
+                    obs_ra_ctx_hash == ref_case["region_all_context_local_sha256"]),
+                "independent_backbone_match": bool(obs_backbone_hash == ref_case["backbone_sha256"]),
+                "independent_v3_context_match": bool(obs_v3_ctx_hash == ref_case["v3_context_local_sha256"]),
+                "independent_region_all_context_with_load_match": bool(
+                    obs_ra_ctx_hash == ref_case["region_all_context_local_sha256"]),
+                "r7_backbone_and_head_equals_r6": bool(m_v3_bb is None and m_ra_bb is None),
+                "same_machine_cpu_rebuild_equal": bool(checks["same_machine_cpu_rebuild_equal"]),
+                "cpu_model_vs_gpu_readback_equal": bool(checks["cpu_model_vs_gpu_readback_equal"]),
+                "common_context_equal_between_models": bool(checks["common_context_equal_between_models"]),
+                "unique_context_key_sets_exact": bool(unique_ok),
+                "gate_bias_minus_two": bool(gate_ok),
+                "alpha_zero": bool(alpha_ok),
+                "windows_frozen_reference_backbone_match": w_bb,
+                "windows_frozen_reference_v3_context_match": w_v3,
+                "windows_frozen_reference_region_all_context_with_load_match": w_ra,
+                "windows_frozen_reference_all_match": w_all,
+                "windows_frozen_reference_sha256": {
+                    "hgt": w["hgt"], "context": w["context"],
+                    "context_with_load": w["context_with_load"]},
+                "cpu_preserved": bool(gpu["v3"]["cpu_preserved"] and gpu["region_all"]["cpu_preserved"]),
+                "cuda_preserved": bool(gpu["v3"]["cuda_preserved"] and gpu["region_all"]["cuda_preserved"]),
+                "cuda_manual_seed_calls_during_construction": (
+                    gpu["v3"]["cuda_seed_calls"] + gpu["region_all"]["cuda_seed_calls"]),
+                "cpu_build_cpu_preserved": bool(all(
+                    cpu_builds[n][r]["cpu_preserved"] for n in ("v3", "region_all") for r in (0, 1))),
+                "cpu_build_cuda_preserved": bool(all(
+                    cpu_builds[n][r]["cuda_preserved"] for n in ("v3", "region_all") for r in (0, 1))),
+                "cpu_build_cuda_manual_seed_calls": [
+                    c for n in ("v3", "region_all") for r in (0, 1)
+                    for c in cpu_builds[n][r]["cuda_seed_calls"]],
+                "reference_build_cpu_preserved": ref_build["cpu_preserved"],
+                "reference_build_cuda_preserved": ref_build["cuda_preserved"],
+                "reference_build_cuda_manual_seed_calls": ref_build["cuda_seed_calls"],
+            }
+            if not seed_ok:
+                problems.append({
+                    "cid": cid, "seed": int(seed),
+                    "first_mismatch": mismatches[0] if mismatches else None,
+                    "checks": {k: v for k, v in checks.items() if not v},
+                    "rng_ok": bool(rng_ok)})
+                if overall_first_mismatch is None and mismatches:
+                    overall_first_mismatch = {"cid": cid, "seed": int(seed), **mismatches[0]}
         # Caller-advanced stream preserved.
         training_mod._seed(paths.SEARCH_SEED)
         cpu_fresh = torch.get_rng_state().clone(); cuda_fresh = torch.cuda.get_rng_state().clone()
@@ -483,19 +780,99 @@ def _regional_init_isolation_preflight_check(master, device="cuda:0"):
     del batch
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    return {"schema": "r2-round7-regional-init-isolation-v1", "ok": bool(all_ok),
-            "device": device, "seeds": list(paths.SEEDS),
-            "gpu0_rng_check_executed": True, "torch": torch.__version__,
-            "cuda_rng_state_bytes": int(torch.cuda.get_rng_state().numel()),
-            "configs": configs}
+    obs_profile = init_ref_mod.profile_sha256(observed_rows)
+    ref_profile = init_ref_mod.profile_sha256(reference_rows)
+    windows_profile = paths.WINDOWS_REFERENCE_PROFILE_SHA256
+    if obs_profile == windows_profile:
+        classification = "LOCAL_REFERENCE"
+    elif obs_profile == paths.SINGLE_ROUND_SIMULATION_PROFILE_SHA256:
+        classification = "SINGLE_ROUND_SIMULATION"
+    else:
+        classification = "OTHER"
+    n_seeds = len(paths.CONFIG_IDS) * len(paths.SEEDS)
+    windows_block = {
+        "profile_sha256": windows_profile,
+        "observed_profile_matches_windows_reference": bool(obs_profile == windows_profile),
+        "all_match": bool(windows_counts["all"] == n_seeds),
+        "n_seeds": int(n_seeds),
+        "n_matched_seeds": int(windows_counts["all"]),
+        "n_backbone_match": int(windows_counts["backbone"]),
+        "n_v3_context_match": int(windows_counts["v3_context"]),
+        "n_region_all_context_match": int(windows_counts["region_all_context"]),
+    }
+    if obs_profile != ref_profile:
+        problems.append({"profile_mismatch": True, "observed": obs_profile,
+                         "same_machine_reference": ref_profile})
+        all_ok = False
+    return {
+        "schema": paths.REGIONAL_INIT_SCHEMA,
+        "ok": bool(all_ok),
+        "device": device, "seeds": list(paths.SEEDS),
+        "gpu0_rng_check_executed": True, "torch": torch.__version__,
+        "python": sys.version.split()[0],
+        "cuda_rng_state_bytes": int(torch.cuda.get_rng_state().numel()),
+        "configs": configs,
+        "observed_profile_sha256": obs_profile,
+        "independent_reference_profile_sha256": ref_profile,
+        "windows_frozen_reference": windows_block,
+        "profile_classification": classification,
+        "independent_reference": {
+            "schema": paths.INDEPENDENT_INIT_REFERENCE_SCHEMA,
+            "engine": "frozen_round6_hgt_cpu_plus_standalone_context_cpu_init",
+            "cpu_only": True,
+            "gating_reference": "same_machine_independent_reference",
+            "windows_frozen_reference_is_gating": False,
+            "profile_sha256": ref_profile,
+            "n_seeds": int(n_seeds),
+            "n_matched_seeds": int(independent_ok_seeds),
+            "all_match": bool(independent_ok_seeds == n_seeds),
+        },
+        "gating_reference": "same_machine_independent_reference",
+        "windows_frozen_reference_is_gating": False,
+        "first_mismatch": overall_first_mismatch,
+        "problems": problems,
+    }
+
+
+def _find_false_ok(obj, path=""):
+    """Recursively find explicit ``ok`` fields that are not True."""
+    bad = []
+    if isinstance(obj, dict):
+        if "ok" in obj and obj.get("ok") is not True:
+            bad.append({"path": path or "<root>", "value": obj.get("ok")})
+        for k, v in obj.items():
+            if k == "ok":
+                continue
+            sub = f"{path}.{k}" if path else str(k)
+            bad.extend(_find_false_ok(v, sub))
+    elif isinstance(obj, (list, tuple)):
+        for i, v in enumerate(obj):
+            bad.extend(_find_false_ok(v, f"{path}[{i}]"))
+    return bad
 
 
 def _check(checks, name, fn):
     try:
-        checks[name] = {"ok": True, "detail": fn()}
+        result = fn()
     except Exception as exc:  # noqa: BLE001
         checks[name] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-    return checks[name]["ok"]
+        return False
+    false_ok = _find_false_ok(result)
+    if false_ok:
+        checks[name] = {
+            "ok": False,
+            "error": f"detail ok is not true at {false_ok[0]['path']}: {false_ok[0]['value']!r}",
+            "detail": result,
+        }
+        return False
+    checks[name] = {"ok": True, "detail": result}
+    return True
+
+
+def _skip_check(checks, name, reason="non-server preflight"):
+    checks[name] = {"ok": True, "skipped": True, "skip_reason": reason,
+                    "detail": {"skipped": reason}}
+    return True
 
 
 def _sample_batch(data, role: str, device):
@@ -869,12 +1246,29 @@ def _expected_trace_shapes(resolved):
     return shapes
 
 
+def _profile_classification(profile_sha256):
+    if profile_sha256 == paths.WINDOWS_REFERENCE_PROFILE_SHA256:
+        return "LOCAL_REFERENCE"
+    if profile_sha256 == paths.SINGLE_ROUND_SIMULATION_PROFILE_SHA256:
+        return "SINGLE_ROUND_SIMULATION"
+    return "OTHER"
+
+
 def _regional_init_detail_problems(detail, master):
+    """Consumer-side full recheck of the regional init check detail.
+
+    Rebuilds the independent same-machine CPU reference for every C1-C4 x
+    three-seed entry and verifies observed per-tensor maps, full hashes, key
+    sets, common/unique context parameters, alpha/gate values and RNG flags.
+    Self-reported ``ok``/match booleans are never sufficient.
+    """
     if not isinstance(detail, dict):
         return ["regional_init_isolation detail missing"]
     probs = []
-    if detail.get("schema") != "r2-round7-regional-init-isolation-v1":
-        probs.append("regional init schema mismatch")
+    if detail.get("schema") != paths.REGIONAL_INIT_SCHEMA:
+        probs.append("regional init schema mismatch (v2 required; old/failed receipts rejected)")
+        if detail.get("schema") == "r2-round7-regional-init-isolation-v1":
+            return probs
     if detail.get("ok") is not True:
         probs.append("regional init detail ok must be true")
     if detail.get("gpu0_rng_check_executed") is not True or \
@@ -885,6 +1279,16 @@ def _regional_init_detail_problems(detail, master):
     if not (_is_int_value(detail.get("cuda_rng_state_bytes")) and
             int(detail["cuda_rng_state_bytes"]) > 0):
         probs.append("regional init CUDA state content missing")
+    if detail.get("gating_reference") != "same_machine_independent_reference":
+        probs.append("regional init gating reference must be same-machine independent reference")
+    if detail.get("windows_frozen_reference_is_gating") is not False:
+        probs.append("Windows frozen reference must not be a cross-platform gate")
+    if detail.get("first_mismatch") is not None:
+        probs.append(f"regional init reported first mismatch: {detail.get('first_mismatch')}")
+    if detail.get("problems") != []:
+        probs.append("regional init detail problems must be empty")
+    rows_obs = {}
+    rows_ref = {}
     cfgs = detail.get("configs")
     if not isinstance(cfgs, dict) or set(cfgs) != set(paths.CONFIG_IDS):
         return probs + ["regional init configs must contain exactly C1-C4"]
@@ -905,33 +1309,116 @@ def _regional_init_detail_problems(detail, master):
                 se = per_seed.get(str(seed))
                 if not isinstance(se, dict):
                     probs.append(f"regional init {cid} seed {seed} missing"); continue
-                v = cfg_mod.build_model("v3", r_v, init_seed=seed)
-                r = cfg_mod.build_model("region_all", r_r, init_seed=seed)
-                bb_v = model_mod.backbone_state_sha256(v)
-                bb_r = model_mod.backbone_state_sha256(r)
-                ctx_v = model_mod.legacy_context_state_sha256(v.context)
-                ctx_r = model_mod.legacy_context_state_sha256(r.context)
-                ref = paths.INITIAL_STATE_HASHES[f"{cid}_{seed}"]
-                if se.get("ok") is not True or se.get("backbone_sha256") != bb_v or \
-                        bb_v != bb_r or bb_v != ref["hgt"]:
-                    probs.append(f"regional init {cid} seed {seed} backbone hash mismatch")
-                if se.get("v3_context_local_sha256") != ctx_v or ctx_v != ref["context"]:
-                    probs.append(f"regional init {cid} seed {seed} v3 context hash mismatch")
-                if se.get("region_all_context_local_sha256") != ctx_r or \
-                        ctx_r != ref["context_with_load"]:
-                    probs.append(f"regional init {cid} seed {seed} region_all context hash mismatch")
-                if se.get("v3_full_sha256") != model_mod.parameter_state_sha256(v) or \
-                        se.get("region_all_full_sha256") != model_mod.parameter_state_sha256(r):
-                    probs.append(f"regional init {cid} seed {seed} full hash mismatch")
+                ref = init_ref_mod.reference_case(master, cid, seed)
+                ref_hashes = {
+                    "backbone_sha256": ref["backbone_sha256"],
+                    "v3_context_local_sha256": ref["v3_context_local_sha256"],
+                    "region_all_context_local_sha256": ref["region_all_context_local_sha256"],
+                    "v3_full_sha256": ref["v3_full_sha256"],
+                    "region_all_full_sha256": ref["region_all_full_sha256"],
+                }
+                rows_ref[f"{cid}_{seed}"] = {
+                    "hgt": ref["backbone_sha256"],
+                    "context": ref["v3_context_local_sha256"],
+                    "context_with_load": ref["region_all_context_local_sha256"]}
+                obs_fields = {k: se.get(k) for k in ref_hashes}
+                rows_obs[f"{cid}_{seed}"] = {
+                    "hgt": obs_fields["backbone_sha256"],
+                    "context": obs_fields["v3_context_local_sha256"],
+                    "context_with_load": obs_fields["region_all_context_local_sha256"]}
+                if se.get("ok") is not True:
+                    probs.append(f"regional init {cid} seed {seed} ok not true")
+                for field, expected in ref_hashes.items():
+                    if se.get(field) != expected:
+                        probs.append(f"regional init {cid} seed {seed} {field} mismatch "
+                                     f"observed={se.get(field)} reference={expected}")
                 if se.get("v3_alpha") is not None or se.get("region_all_alpha") != 0.0:
                     probs.append(f"regional init {cid} seed {seed} alpha init mismatch")
-                for k in ("reference_backbone_match", "v3_reference_context_match",
-                          "region_all_reference_context_with_load_match", "cpu_preserved",
-                          "cuda_preserved"):
+                obs_maps = se.get("observed_tensor_sha256")
+                if not isinstance(obs_maps, dict) or set(obs_maps) != set(ref["tensor_sha256"]):
+                    probs.append(f"regional init {cid} seed {seed} observed tensor maps missing/incomplete")
+                else:
+                    for part in ("backbone", "v3_context", "region_all_context"):
+                        got = obs_maps.get(part)
+                        exp = ref["tensor_sha256"][part]
+                        if not isinstance(got, dict):
+                            probs.append(f"regional init {cid} seed {seed} observed tensor map {part} missing")
+                            continue
+                        if set(got) != set(exp):
+                            probs.append(f"regional init {cid} seed {seed} observed tensor map {part} keys differ "
+                                         f"missing={sorted(set(exp)-set(got))[:4]} extra={sorted(set(got)-set(exp))[:4]}")
+                            continue
+                        for name in sorted(exp):
+                            if got[name] != exp[name]:
+                                probs.append(f"regional init {cid} seed {seed} observed tensor {part}/{name} mismatch "
+                                             f"observed={got[name]} reference={exp[name]}")
+                                break
+                iref = se.get("independent_reference")
+                if not isinstance(iref, dict):
+                    probs.append(f"regional init {cid} seed {seed} independent reference missing")
+                else:
+                    if iref.get("schema") != paths.INDEPENDENT_INIT_REFERENCE_SCHEMA:
+                        probs.append(f"regional init {cid} seed {seed} independent reference schema mismatch")
+                    if iref.get("ok") is not True:
+                        probs.append(f"regional init {cid} seed {seed} independent reference ok not true")
+                    for field in ref_hashes:
+                        if iref.get(field) != ref_hashes[field]:
+                            probs.append(f"regional init {cid} seed {seed} independent reference {field} mismatch")
+                    if iref.get("tensor_sha256") != ref["tensor_sha256"]:
+                        probs.append(f"regional init {cid} seed {seed} independent reference tensor map mismatch")
+                    for key_name in ("v3_context_keys", "region_all_context_keys",
+                                     "common_context_keys", "v3_only_context_keys",
+                                     "region_all_only_context_keys"):
+                        if iref.get(key_name) != ref[key_name]:
+                            probs.append(f"regional init {cid} seed {seed} independent reference {key_name} mismatch "
+                                         f"(changed branch/shared parameters or seed)")
+                    checks = iref.get("checks")
+                    if not isinstance(checks, dict) or set(checks) != set(EXPECTED_INIT_REFERENCE_CHECKS):
+                        probs.append(f"regional init {cid} seed {seed} independent reference checks incomplete")
+                    elif not all(checks.get(k) is True for k in EXPECTED_INIT_REFERENCE_CHECKS):
+                        bad = [k for k in EXPECTED_INIT_REFERENCE_CHECKS if checks.get(k) is not True]
+                        probs.append(f"regional init {cid} seed {seed} independent reference checks false: {bad}")
+                    if iref.get("first_mismatch") is not None or iref.get("mismatches") != []:
+                        probs.append(f"regional init {cid} seed {seed} independent reference carries mismatch evidence")
+                    r6id = iref.get("r6_frozen_identity")
+                    if not isinstance(r6id, dict) or \
+                            r6id.get("round6_code_identity_sha256") != paths.ROUND6_CODE_IDENTITY_SHA256:
+                        probs.append(f"regional init {cid} seed {seed} R6 frozen identity missing/mismatch")
+                for k in (
+                        "reference_backbone_match", "v3_reference_context_match",
+                        "region_all_reference_context_with_load_match",
+                        "independent_backbone_match", "independent_v3_context_match",
+                        "independent_region_all_context_with_load_match",
+                        "r7_backbone_and_head_equals_r6",
+                        "same_machine_cpu_rebuild_equal", "cpu_model_vs_gpu_readback_equal",
+                        "common_context_equal_between_models", "unique_context_key_sets_exact",
+                        "gate_bias_minus_two", "alpha_zero", "cpu_preserved", "cuda_preserved"):
                     if se.get(k) is not True:
                         probs.append(f"regional init {cid} seed {seed} {k} invalid")
-                if se.get("cuda_manual_seed_calls_during_construction") != []:
-                    probs.append(f"regional init {cid} seed {seed} CUDA seeding calls present")
+                for k in ("cpu_build_cpu_preserved", "cpu_build_cuda_preserved",
+                          "reference_build_cpu_preserved", "reference_build_cuda_preserved"):
+                    if se.get(k) is not True:
+                        probs.append(f"regional init {cid} seed {seed} {k} invalid")
+                for k in ("cuda_manual_seed_calls_during_construction",
+                          "cpu_build_cuda_manual_seed_calls",
+                          "reference_build_cuda_manual_seed_calls"):
+                    if se.get(k) != []:
+                        probs.append(f"regional init {cid} seed {seed} {k} must be empty")
+                w = paths.INITIAL_STATE_HASHES[f"{cid}_{seed}"]
+                w_bb = bool(se.get("backbone_sha256") == w["hgt"])
+                w_v3 = bool(se.get("v3_context_local_sha256") == w["context"])
+                w_ra = bool(se.get("region_all_context_local_sha256") == w["context_with_load"])
+                for k, expected in (
+                        ("windows_frozen_reference_backbone_match", w_bb),
+                        ("windows_frozen_reference_v3_context_match", w_v3),
+                        ("windows_frozen_reference_region_all_context_with_load_match", w_ra),
+                        ("windows_frozen_reference_all_match", bool(w_bb and w_v3 and w_ra))):
+                    if se.get(k) is not expected:
+                        probs.append(f"regional init {cid} seed {seed} {k} inconsistent with observed hashes")
+                if se.get("windows_frozen_reference_sha256") != {
+                        "hgt": w["hgt"], "context": w["context"],
+                        "context_with_load": w["context_with_load"]}:
+                    probs.append(f"regional init {cid} seed {seed} windows reference hashes tampered")
         adv = e.get("advanced_stream")
         if not isinstance(adv, dict) or adv.get("ok") is not True or \
                 adv.get("seed") != paths.SEARCH_SEED or adv.get("advanced_before_build") is not True or \
@@ -973,6 +1460,71 @@ def _regional_init_detail_problems(detail, master):
             probs.append(f"regional init {cid} trace CPU pre-state hashes differ")
         if isinstance(vc, list) and len(vc) == expected_calls and len(set(vc)) != expected_calls:
             probs.append(f"regional init {cid} trace CUDA pre-state not advancing")
+    n_seeds = len(paths.CONFIG_IDS) * len(paths.SEEDS)
+    try:
+        obs_profile = init_ref_mod.profile_sha256(rows_obs)
+    except Exception as exc:  # noqa: BLE001
+        obs_profile = None
+        probs.append(f"regional init observed profile uncomputable: {exc}")
+    ref_profile = init_ref_mod.profile_sha256(rows_ref) if rows_ref else None
+    if obs_profile is not None and detail.get("observed_profile_sha256") != obs_profile:
+        probs.append("regional init observed profile digest mismatch/tampered")
+    if ref_profile is not None and detail.get("independent_reference_profile_sha256") != ref_profile:
+        probs.append("regional init independent reference profile digest mismatch/tampered")
+    if obs_profile is not None and detail.get("profile_classification") != _profile_classification(obs_profile):
+        probs.append("regional init profile classification mismatch")
+    w_block = detail.get("windows_frozen_reference")
+    if not isinstance(w_block, dict):
+        probs.append("regional init windows frozen reference summary missing")
+    else:
+        # Recompute counts directly from reported hashes.
+        counts = {"backbone": 0, "v3_context": 0, "region_all_context": 0, "all": 0}
+        for cid in paths.CONFIG_IDS:
+            e = cfgs.get(cid) if isinstance(cfgs, dict) else None
+            per_seed = e.get("per_seed") if isinstance(e, dict) else None
+            if not isinstance(per_seed, dict):
+                continue
+            for seed in paths.SEEDS:
+                se = per_seed.get(str(seed))
+                if not isinstance(se, dict):
+                    continue
+                w = paths.INITIAL_STATE_HASHES[f"{cid}_{seed}"]
+                a = se.get("backbone_sha256") == w["hgt"]
+                b = se.get("v3_context_local_sha256") == w["context"]
+                c = se.get("region_all_context_local_sha256") == w["context_with_load"]
+                counts["backbone"] += int(a); counts["v3_context"] += int(b)
+                counts["region_all_context"] += int(c); counts["all"] += int(a and b and c)
+        expected_w = {
+            "profile_sha256": paths.WINDOWS_REFERENCE_PROFILE_SHA256,
+            "observed_profile_matches_windows_reference": bool(
+                obs_profile == paths.WINDOWS_REFERENCE_PROFILE_SHA256),
+            "all_match": bool(counts["all"] == n_seeds),
+            "n_seeds": int(n_seeds),
+            "n_matched_seeds": int(counts["all"]),
+            "n_backbone_match": int(counts["backbone"]),
+            "n_v3_context_match": int(counts["v3_context"]),
+            "n_region_all_context_match": int(counts["region_all_context"]),
+        }
+        if w_block != expected_w:
+            probs.append("regional init windows frozen reference summary mismatch/tampered")
+    iref_top = detail.get("independent_reference")
+    expected_top = {
+        "schema": paths.INDEPENDENT_INIT_REFERENCE_SCHEMA,
+        "engine": "frozen_round6_hgt_cpu_plus_standalone_context_cpu_init",
+        "cpu_only": True,
+        "gating_reference": "same_machine_independent_reference",
+        "windows_frozen_reference_is_gating": False,
+        "profile_sha256": ref_profile,
+        "n_seeds": int(n_seeds),
+        "n_matched_seeds": int(n_seeds),
+        "all_match": True,
+    }
+    if not isinstance(iref_top, dict):
+        probs.append("regional init independent reference summary missing")
+    else:
+        for k, v in expected_top.items():
+            if iref_top.get(k) != v:
+                probs.append(f"regional init independent reference summary {k} mismatch")
     return probs
 
 
@@ -1040,10 +1592,155 @@ def required_free_memory(receipt_path, min_free_mib=MIN_FREE_MIB_DEFAULT,
     }
 
 
+def _detail_contract_problems(name, detail, master):
+    """Per-check contract validation shared by generation and consumption.
+
+    The consumer rebuilds/recomputes every structured detail instead of
+    trusting the producer's outer flag.
+    """
+    if not isinstance(detail, dict):
+        return [f"{name} detail missing"]
+    if "skipped" in detail:
+        return [f"{name} is an expected skip in non-server mode and cannot validate a server receipt"]
+    probs = []
+    false_ok = _find_false_ok(detail)
+    if false_ok:
+        probs.append(f"{name} contains ok=false at {false_ok[0]['path']}: {false_ok[0]['value']!r}")
+    if name == "frozen_identities":
+        try:
+            expected = paths.check_frozen_identities()
+            if detail != expected:
+                probs.append("frozen_identities detail mismatch")
+        except Exception as exc:  # noqa: BLE001
+            probs.append(f"frozen identities recompute failed: {exc}")
+    elif name == "release_identity":
+        keys = ("dataset_manifest_sha256", "processed_receipt_sha256", "loader_sha256",
+                "t3_stats_sha256", "t3_manifest_sha256", "data_spec_sha256")
+        for k in keys:
+            ent = detail.get(k)
+            if not isinstance(ent, dict) or ent.get("ok") is not True or \
+                    ent.get("expected") != paths.EXPECTED[k] or \
+                    ent.get("actual") != paths.EXPECTED[k]:
+                probs.append(f"release_identity {k} mismatch")
+    elif name == "stats_against_splits":
+        if detail.get("n_train") != int(paths.TRAIN_COUNT) or \
+                detail.get("stats_sha256") != paths.EXPECTED["t3_stats_sha256"] or \
+                detail.get("train_sample_list_sha256") != paths.EXPECTED["train_sample_list_sha256"]:
+            probs.append("stats_against_splits identity/count mismatch")
+    elif name.startswith("ownership_"):
+        role = name[len("ownership_"):]
+        if detail.get("role") != role or detail.get("n") != int(paths.ROLE_COUNTS[role]) or \
+                detail.get("shard_prefix") != f"arrays/{role}/" or \
+                detail.get("unique_sample_ids") != detail.get("n"):
+            probs.append(f"{name} ownership detail mismatch")
+    elif name == "config_matrix":
+        if detail.get("n") != 8 or detail.get("unique") != 8:
+            probs.append("config_matrix detail mismatch")
+    elif name == "formal_config_probe":
+        try:
+            expected = cfg_mod.validate_formal_config(master)
+            if detail != expected:
+                probs.append("formal_config_probe detail mismatch")
+        except Exception as exc:  # noqa: BLE001
+            probs.append(f"formal config recompute failed: {exc}")
+    elif name == "geometry_cache":
+        expected_counts = {
+            "mesh_beam": paths.RELATION_COUNTS[0], "beam_mesh": paths.RELATION_COUNTS[1],
+            "mesh_plate": paths.RELATION_COUNTS[2], "plate_mesh": paths.RELATION_COUNTS[3],
+            "structural_link": paths.RELATION_COUNTS[4],
+            "rev_structural_link": paths.RELATION_COUNTS[5]}
+        if detail.get("geometry_sha256") != paths.GEOMETRY_SHA256 or \
+                detail.get("edge_index_sha256") != paths.SINGLE_GRAPH_EDGES_SHA256 or \
+                detail.get("edge_type_sha256") != paths.EDGE_TYPE_SHA256 or \
+                detail.get("relation_hashes") != list(paths.RELATION_LOCAL_EDGE_SHA256) or \
+                detail.get("role_counts") != expected_counts or \
+                detail.get("edge_features_used") is not False:
+            probs.append("geometry_cache detail mismatch")
+    elif name == "graph_relation_reference":
+        expected_counts = {
+            "mesh_beam": paths.RELATION_COUNTS[0], "beam_mesh": paths.RELATION_COUNTS[1],
+            "mesh_plate": paths.RELATION_COUNTS[2], "plate_mesh": paths.RELATION_COUNTS[3],
+            "structural_link": paths.RELATION_COUNTS[4],
+            "rev_structural_link": paths.RELATION_COUNTS[5]}
+        if detail.get("edge_sha256") != paths.SINGLE_GRAPH_EDGES_SHA256 or \
+                detail.get("edge_type_sha256") != paths.EDGE_TYPE_SHA256 or \
+                detail.get("relation_hashes") != list(paths.RELATION_LOCAL_EDGE_SHA256) or \
+                detail.get("role_counts") != expected_counts or \
+                detail.get("beam_endpoints_match_geometry_IJ") is not True or \
+                detail.get("node_types") != list(paths.NODE_TYPES) or \
+                detail.get("no_edge_features_or_stiffness_sent_to_operator") is not True:
+            probs.append("graph_relation_reference detail mismatch")
+    elif name == "regional_geometry_reference":
+        probs.extend(_regional_geometry_detail_problems(detail))
+    elif name == "regional_init_isolation":
+        probs.extend(_regional_init_detail_problems(detail, master))
+    elif name == "model_params":
+        probs.extend(_model_params_detail_problems(detail, master))
+    elif name in ("forward_backward_cpu", "forward_backward_gpu"):
+        probs.extend(_fb_detail_problems(detail, name, name == "forward_backward_gpu"))
+    elif name == "reload_cpu_gpu":
+        probs.extend(_reload_detail_problems(detail))
+    elif name == "effective_batch_resources_gpu":
+        probs.extend(_resource_detail_problems(detail))
+    elif name == "environment_versions":
+        for k in ("python", "torch", "torch_cuda", "cuda_available",
+                  "torch_geometric", "numpy"):
+            if k not in detail:
+                probs.append(f"environment_versions missing {k}")
+        if detail.get("cuda_available") is not True:
+            probs.append("environment_versions cuda_available not true")
+    elif name == "task_package":
+        expected = _search_expected_tasks(master)
+        if detail.get("stage") != "search" or detail.get("n_tasks") != 8 or \
+                detail.get("task_ids") != sorted(expected) or \
+                detail.get("batch_id") != paths.SEARCH_BATCH:
+            probs.append("task_package detail mismatch")
+    elif name == "data_subset_123":
+        if detail.get("n_files") != 123 or detail.get("ok") is not True:
+            probs.append("data_subset_123 detail mismatch")
+    elif name == "server_gpu_mapping":
+        if detail.get("physical_gpu") != 0 or detail.get("visible_devices") != "0" or \
+                not isinstance(detail.get("device_name"), str) or not detail.get("device_name") or \
+                not (isinstance(detail.get("free_gib"), (int, float)) and
+                     math.isfinite(float(detail["free_gib"])) and float(detail["free_gib"]) >= 2.0):
+            probs.append("server_gpu_mapping detail mismatch")
+    elif name == "disk":
+        if not (isinstance(detail.get("free_gib"), (int, float)) and
+                math.isfinite(float(detail["free_gib"])) and float(detail["free_gib"]) >= 0.0):
+            probs.append("disk detail invalid")
+    return probs
+
+
 def _preflight_record(args, checks):
-    ok = all(v["ok"] for v in checks.values())
+    failed = []
+    skipped = []
+    for name, v in checks.items():
+        if not isinstance(v, dict) or v.get("ok") is not True:
+            failed.append({"name": name,
+                           "error": v.get("error") if isinstance(v, dict) else repr(v)})
+            continue
+        if v.get("skipped") is True:
+            skipped.append(name)
+            if bool(getattr(args, "server", False)):
+                failed.append({"name": name, "error": "skipped check in server preflight"})
+            continue
+        detail = v.get("detail")
+        if isinstance(detail, dict) and "skipped" in detail:
+            skipped.append(name)
+            if bool(getattr(args, "server", False)):
+                failed.append({"name": name, "error": "skipped detail in server preflight"})
+            continue
+        false_ok = _find_false_ok(detail)
+        if false_ok:
+            failed.append({"name": name,
+                           "error": f"detail ok is not true at {false_ok[0]['path']}: {false_ok[0]['value']!r}"})
+    if bool(getattr(args, "server", False)):
+        missing = sorted(set(REQUIRED_CHECKS) - set(checks))
+        if missing:
+            failed.append({"name": "required_checks", "error": f"missing {missing}"})
+    ok = not failed
     return {
-        "schema": "r2-round7-preflight-receipt-v1",
+        "schema": paths.PREFLIGHT_RECEIPT_SCHEMA,
         "result": "PASS" if ok else "FAIL", "server_mode": bool(args.server),
         "preflight_id": uuid.uuid4().hex, "host": socket.gethostname(),
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1063,6 +1760,8 @@ def _preflight_record(args, checks):
                           "backward_sample_role": "train",
                           "reload_sample_role": "val_design"},
         "local_limited_resource": False,
+        "failed_checks": failed,
+        "skipped_checks": sorted(skipped),
     }
 
 
@@ -1114,7 +1813,7 @@ def _validate_seed_batch(args, master, bobj, rec):
         cid = selected[model]
         r = cfg_mod.resolve(master, model, cid)
         for seed in paths.SEED_SEEDS:
-            tid = f"r6_seed_{model}_{cid}_s{seed}"
+            tid = f"r7_seed_{model}_{cid}_s{seed}"
             expected_tasks[tid] = {
                 "schema": "r2-round7-task-v1", "task_id": tid,
                 "batch_id": bobj.get("batch_id"), "stage": "seed",
@@ -1148,7 +1847,7 @@ def _validate_seed_batch(args, master, bobj, rec):
             t = paths.read_json(tp)
             tid = t.get("task_id")
             if tid not in expected_tasks:
-                problems.append(f"seed task {tid} not in expected 6-task batch")
+                problems.append(f"seed task {tid} not in expected 4-task batch")
             else:
                 _compare_task_dict(t, expected_tasks[tid], f"task file {tid}", problems)
                 if tp.name != f"{tid}.json":
@@ -1161,11 +1860,26 @@ def _validate_seed_batch(args, master, bobj, rec):
     return problems
 
 
-def _validate_receipt(args, master):
-    rec = paths.read_json(Path(args.receipt))
+def _validate_receipt_record(rec, args, master, *, _producing=False):
     problems = []
-    if rec.get("result") != "PASS" or not rec.get("server_mode"):
+    if not isinstance(rec, dict):
+        return {"schema": paths.PREFLIGHT_VALIDATION_SCHEMA, "result": "FAIL",
+                "problems": ["receipt is not a JSON object"]}
+    if rec.get("schema") != paths.PREFLIGHT_RECEIPT_SCHEMA:
+        problems.append("receipt schema mismatch (v2 required; old/failed receipt rejected)")
+    if rec.get("result") != "PASS" or rec.get("server_mode") is not True:
         problems.append("not server PASS")
+    sv = rec.get("self_validation")
+    if rec.get("fixture", False) is not False:
+        problems.append("fixture receipt not allowed")
+    for key in ("failed_checks", "skipped_checks"):
+        if rec.get(key) != []:
+            problems.append(f"receipt {key} missing or nonempty")
+    if not _producing or "self_validation" in rec:
+        if (not isinstance(sv, dict) or
+                sv.get("schema") != paths.PREFLIGHT_VALIDATION_SCHEMA or
+                sv.get("result") != "PASS" or sv.get("problems") != []):
+            problems.append("receipt self_validation missing or invalid")
     if rec.get("host") != socket.gethostname():
         problems.append("host mismatch")
     if rec.get("code_sha256") != paths.code_identity():
@@ -1189,46 +1903,42 @@ def _validate_receipt(args, master):
         "loader_sha256", "data_spec_sha256")}
     if rec.get("data_identity") != expected_data:
         problems.append("receipt data_identity missing/incomplete/mismatch")
-    checks = rec.get("checks", {})
+    if rec.get("local_limited_resource") is not False:
+        problems.append("restricted local receipt cannot validate a launch")
+    checks = rec.get("checks")
+    if not isinstance(checks, dict):
+        problems.append("receipt checks missing")
+        checks = {}
     missing = sorted(set(REQUIRED_CHECKS) - set(checks))
     if missing:
         problems.append(f"receipt missing required checks: {missing}")
-    if not all(checks.get(k, {}).get("ok") is True for k in REQUIRED_CHECKS):
-        problems.append("receipt has missing/failed required checks")
-    if checks.get("deeponet_forward", {}).get("detail", {}).get("device") == "cuda:0":
-        pass
-    probs_fb = _fb_detail_problems(
-        checks.get("forward_backward_cpu", {}).get("detail"),
-        "forward_backward_cpu", False)
-    probs_fb += _fb_detail_problems(
-        checks.get("forward_backward_gpu", {}).get("detail"),
-        "forward_backward_gpu", True)
-    probs_fb += _reload_detail_problems(
-        checks.get("reload_cpu_gpu", {}).get("detail"))
-    if rec.get("local_limited_resource") is not False:
-        problems.append("restricted local receipt cannot validate a launch")
-    probs_fb += _resource_detail_problems(
-        checks.get("effective_batch_resources_gpu", {}).get("detail"))
-    gr = checks.get("graph_relation_reference", {}).get("detail", {})
-    if gr.get("edge_sha256") != paths.SINGLE_GRAPH_EDGES_SHA256 or \
-            gr.get("edge_type_sha256") != paths.EDGE_TYPE_SHA256 or \
-            gr.get("relation_hashes") != list(paths.RELATION_LOCAL_EDGE_SHA256) or \
-            gr.get("beam_endpoints_match_geometry_IJ") is not True:
-        problems.append("receipt graph relation reference detail mismatch")
-    problems.extend(_regional_geometry_detail_problems(
-        checks.get("regional_geometry_reference", {}).get("detail")))
-    problems.extend(_regional_init_detail_problems(
-        checks.get("regional_init_isolation", {}).get("detail"), master))
-    problems.extend(_model_params_detail_problems(
-        checks.get("model_params", {}).get("detail"), master))
-    problems.extend(probs_fb)
+    for name in sorted(checks):
+        v = checks.get(name)
+        if not isinstance(v, dict):
+            problems.append(f"receipt check {name} malformed")
+            continue
+        if v.get("ok") is not True:
+            problems.append(f"receipt check {name} failed: {v.get('error')}")
+        if v.get("skipped") is True:
+            problems.append(f"receipt check {name} skipped; server receipt must execute it")
+        detail = v.get("detail")
+        if isinstance(detail, dict) and "skipped" in detail:
+            problems.append(f"receipt check {name} detail skipped; server receipt must execute it")
+            continue
+        false_ok = _find_false_ok(detail)
+        if false_ok:
+            problems.append(f"receipt check {name} detail ok is not true at "
+                            f"{false_ok[0]['path']}: {false_ok[0]['value']!r}")
+        if name in REQUIRED_CHECKS:
+            for p in _detail_contract_problems(name, detail, master):
+                problems.append(f"receipt check {name}: {p}")
     if not (args.sync_manifest and Path(args.sync_manifest).is_file()):
         problems.append("sync manifest missing")
     elif paths.sha256_file(Path(args.sync_manifest)) != rec.get("sync_manifest_sha256"):
         problems.append("sync manifest changed since preflight")
     if not args.batch or not Path(args.batch).is_file():
         problems.append("batch missing")
-        return {"schema": "r2-round7-preflight-validation-v1",
+        return {"schema": paths.PREFLIGHT_VALIDATION_SCHEMA,
                 "result": "FAIL", "problems": problems}
     bobj = paths.read_json(Path(args.batch))
     stage = bobj.get("stage")
@@ -1280,8 +1990,45 @@ def _validate_receipt(args, master):
         problems.extend(_validate_seed_batch(args, master, bobj, rec))
     else:
         problems.append("unknown batch stage")
-    return {"schema": "r2-round7-preflight-validation-v1",
+    return {"schema": paths.PREFLIGHT_VALIDATION_SCHEMA,
             "result": "PASS" if not problems else "FAIL", "problems": problems}
+
+
+def _validate_receipt(args, master):
+    rec = paths.read_json(Path(args.receipt))
+    return _validate_receipt_record(rec, args, master)
+
+
+def _finalize_preflight_receipt(args, checks, master, out, replace=False):
+    """Apply the same success standard as consumers before any PASS receipt.
+
+    Server-mode receipts are re-validated by the consumer-side checker before
+    writing.  On failure the written record keeps result=FAIL, concrete
+    failed fields and problems; no PASS receipt is ever written.
+    """
+    rec = _preflight_record(args, checks)
+    if bool(getattr(args, "server", False)):
+        if rec["result"] == "PASS":
+            val = _validate_receipt_record(rec, args, master, _producing=True)
+            rec["self_validation"] = val
+            if val.get("result") != "PASS":
+                rec["result"] = "FAIL"
+                rec.setdefault("failed_checks", []).append({
+                    "name": "self_validation",
+                    "error": "; ".join(val.get("problems", [])[:5])})
+                rec["self_validation"] = val
+        else:
+            rec["self_validation"] = {
+                "schema": paths.PREFLIGHT_VALIDATION_SCHEMA,
+                "result": "FAIL",
+                "problems": ["generation checks failed: " + ", ".join(
+                    sorted(x.get("name", "?") for x in rec.get("failed_checks", [])))],
+            }
+    out = Path(out)
+    if out.exists() and not replace:
+        raise SystemExit(f"receipt exists: {out}")
+    paths.write_json_atomic(out, rec)
+    return rec
 
 
 def main(argv=None):
@@ -1386,12 +2133,11 @@ def main(argv=None):
         _check(checks, "effective_batch_resources_gpu",
                lambda: run_resource_probes(master, data, "cuda:0"))
     else:
-        _check(checks, "forward_backward_gpu", lambda: {"skipped": "non-server preflight"})
-        _check(checks, "regional_init_isolation",
-               lambda: {"skipped": "non-server preflight"})
+        _skip_check(checks, "forward_backward_gpu")
+        _skip_check(checks, "regional_init_isolation")
         _check(checks, "reload_cpu_gpu", lambda: _reload_check(master, data, ("cpu",)))
-        _check(checks, "server_gpu_mapping", lambda: {"skipped": "non-server preflight"})
-        _check(checks, "effective_batch_resources_gpu", lambda: {"skipped": "non-server preflight"})
+        _skip_check(checks, "server_gpu_mapping")
+        _skip_check(checks, "effective_batch_resources_gpu")
 
     def versions():
         out = {"python": sys.version.split()[0], "torch": torch.__version__,
@@ -1417,15 +2163,14 @@ def main(argv=None):
         u = shutil.disk_usage(paths.MODEL_ROOT)
         return {"free_gib": round(u.free / 1024 ** 3, 2)}
     _check(checks, "disk", disk)
-    rec = _preflight_record(args, checks)
     out = Path(args.json_out) if args.json_out else (
         paths.ROUND7_OUT / "preflight" /
         f"preflight_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_{os.getpid()}.json")
-    if out.exists() and not args.replace:
-        raise SystemExit(f"receipt exists: {out}")
-    paths.write_json_atomic(out, rec)
+    rec = _finalize_preflight_receipt(args, checks, master, out, replace=args.replace)
     print(json.dumps({"result": rec["result"],
                       "failed": [k for k, v in checks.items() if not v["ok"]],
+                      "failed_checks": rec.get("failed_checks", []),
+                      "self_validation": (rec.get("self_validation") or {}).get("result"),
                       "json": str(out)}, ensure_ascii=False))
     return 0 if rec["result"] == "PASS" else 2
 
