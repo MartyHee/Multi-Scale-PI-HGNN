@@ -1592,7 +1592,7 @@ def required_free_memory(receipt_path, min_free_mib=MIN_FREE_MIB_DEFAULT,
     }
 
 
-def _detail_contract_problems(name, detail, master):
+def _detail_contract_problems(name, detail, master, *, processed_root=None):
     """Per-check contract validation shared by generation and consumption.
 
     The consumer rebuilds/recomputes every structured detail instead of
@@ -1614,14 +1614,16 @@ def _detail_contract_problems(name, detail, master):
         except Exception as exc:  # noqa: BLE001
             probs.append(f"frozen identities recompute failed: {exc}")
     elif name == "release_identity":
-        keys = ("dataset_manifest_sha256", "processed_receipt_sha256", "loader_sha256",
-                "t3_stats_sha256", "t3_manifest_sha256", "data_spec_sha256")
-        for k in keys:
-            ent = detail.get(k)
-            if not isinstance(ent, dict) or ent.get("ok") is not True or \
-                    ent.get("expected") != paths.EXPECTED[k] or \
-                    ent.get("actual") != paths.EXPECTED[k]:
-                probs.append(f"release_identity {k} mismatch")
+        # Recompute from the caller's data root, never from paths in the receipt.
+        # The release checker verifies the frozen raw copy for an LF data_spec.md.
+        try:
+            live = paths.check_release_identity(processed_root)
+        except (OSError, RuntimeError) as exc:
+            probs.append(f"release_identity verification failed: {exc}")
+        else:
+            for k in sorted(set(live) | set(detail)):
+                if k not in live or detail.get(k) != live[k]:
+                    probs.append(f"release_identity {k} mismatch")
     elif name == "stats_against_splits":
         if detail.get("n_train") != int(paths.TRAIN_COUNT) or \
                 detail.get("stats_sha256") != paths.EXPECTED["t3_stats_sha256"] or \
@@ -1930,7 +1932,8 @@ def _validate_receipt_record(rec, args, master, *, _producing=False):
             problems.append(f"receipt check {name} detail ok is not true at "
                             f"{false_ok[0]['path']}: {false_ok[0]['value']!r}")
         if name in REQUIRED_CHECKS:
-            for p in _detail_contract_problems(name, detail, master):
+            for p in _detail_contract_problems(
+                    name, detail, master, processed_root=getattr(args, "processed_root", None)):
                 problems.append(f"receipt check {name}: {p}")
     if not (args.sync_manifest and Path(args.sync_manifest).is_file()):
         problems.append("sync manifest missing")
@@ -2062,6 +2065,7 @@ def main(argv=None):
         except Exception as exc:  # noqa: BLE001
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False))
             return 2
+    args.processed_root = str(Path(args.processed_root).resolve())
     master = cfg_mod.load_master(args.config)
     if args.validate_receipt or args.receipt:
         args.receipt = args.validate_receipt or args.receipt

@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-27T11:27:12Z",
+  "created_utc": "2026-12-27T11:47:25Z",
   "data_identity": {
     "data_spec_sha256": "07e05f3845b45af16294b2b9a3a6c73eadafaa214e418989353be6223aa4bcad",
     "dataset_manifest_sha256": "19cf7dbd394fa34034d960427ab4bf93d97b5e26db08432dae52795424096e65",
@@ -111,11 +111,11 @@
         "sha256_raw": "fdd58f53509a698b3ea3fded9dd8f6175725652ff911cae889ca71dbfdf2e478"
       },
       {
-        "bytes": 117394,
-        "bytes_raw": 119590,
+        "bytes": 117635,
+        "bytes_raw": 119835,
         "path": "src/r2_round7/preflight.py",
-        "sha256_lf": "b7384a889d9b5565724f70c03399197f5727fb7056e8caee898336f95e781ec8",
-        "sha256_raw": "5b6753d5d17bd35a5605fbf7b69d4e1e74cce3fc12f6d206b9f168256f335f2c"
+        "sha256_lf": "1a2be398b40dbfafde2f75c19c3e011d1571e5bd9175400ab355239d0f672eb1",
+        "sha256_raw": "99311fe31e27554ce204645f144bee438a78087e9560e815bbbfa3b6174245ba"
       },
       {
         "bytes": 3877,
@@ -328,7 +328,7 @@
   "round5_sync_manifest_sha256": "f1fce1bdacbae806f1ec124161011cb0204adb47531ad39a148cca1569ad611d",
   "round6_code_identity_sha256": "1ecc505bf32f9a299092972f651cca0a5316db154f2f94adbaa3a4a0c29c69a2",
   "round6_sync_manifest_sha256": "859f20eff70f903a3fc6c42d9c74427f5fd8b49ee782bff4e2903e82da4966cf",
-  "round7_code_identity_sha256": "0db82fb916f4cff7b0fb6689654067533ac4966c877fb14ffdde250a51f2c09b",
+  "round7_code_identity_sha256": "840b68890368dc89f9d578a60e5c580a70d094414a83ad92e9d77cf91ab98e32",
   "runtime_dependencies": [
     {
       "bytes": 3585,
