@@ -1,0 +1,18 @@
+{
+  "schema": "ours-study1-p-task-v1",
+  "task_id": "study1p_ours_s20261117",
+  "batch_id": "study1_p_batch_20261230",
+  "instance_id": "ours_s20261117",
+  "family": "ours",
+  "display": "ours",
+  "seed": 20261117,
+  "archive": "round7",
+  "model_key": "v3",
+  "config_id": "C2",
+  "run_task_id": "r7_search_v3_C2_s20261117",
+  "mode": "formal",
+  "fixture": false,
+  "smoke": false,
+  "physical_gpu": 0,
+  "queue_order": 0
+}

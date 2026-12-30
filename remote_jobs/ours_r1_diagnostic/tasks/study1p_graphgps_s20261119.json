@@ -1,0 +1,18 @@
+{
+  "schema": "ours-study1-p-task-v1",
+  "task_id": "study1p_graphgps_s20261119",
+  "batch_id": "study1_p_batch_20261230",
+  "instance_id": "graphgps_s20261119",
+  "family": "graphgps",
+  "display": "GraphGPS",
+  "seed": 20261119,
+  "archive": "round5",
+  "model_key": "graphgps",
+  "config_id": "C4",
+  "run_task_id": "r5_seed_graphgps_C4_s20261119",
+  "mode": "formal",
+  "fixture": false,
+  "smoke": false,
+  "physical_gpu": 0,
+  "queue_order": 5
+}
