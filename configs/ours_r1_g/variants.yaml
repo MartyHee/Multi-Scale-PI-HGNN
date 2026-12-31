@@ -1,0 +1,23 @@
+schema: ours-study1-g-variant-matrix-v1
+batch_id: ours_study1_g_batch_20261231
+description: "Study-1 G: single-factor GraphGPS C4 ablation variants; initial seed 20261117"
+initial_seed: 20261117
+reserved_paired_seeds: [20261118, 20261119]
+base:
+  source: round5_graphgps_C4
+  model: graphgps
+  config_id: C4
+  config_yaml: configs/r2_round5/round5.yaml
+variants:
+  G1:
+    name: no_rwse_projection
+    action: train_from_scratch
+    change: "h + rwse_proj(rwse) -> h; rwse_proj retained frozen and excluded from optimizer"
+  G2:
+    name: zero_geometric_edge_inputs
+    action: train_from_scratch
+    change: "zero unit_x/unit_y/unit_z/length_over_max before every GINEConv; keep edge_dim=4 mapping and bias"
+  G3:
+    name: local_branch_only
+    action: train_from_scratch
+    change: "remove Performer global branch including dropout, residual and norm2; keep local GINE/residual/norm1/FFN/norm3"
