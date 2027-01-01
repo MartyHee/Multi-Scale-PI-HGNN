@@ -1,0 +1,22 @@
+{
+  "schema": "ours-study1-g-paired-task-v1",
+  "batch_id": "ours_study1_g_paired_batch_20270101",
+  "task_id": "study1g_G3_s20261118",
+  "variant_id": "G3",
+  "variant": "local_branch_only",
+  "variant_name": "local_branch_only",
+  "source": "round5_graphgps_C4",
+  "action": "train_from_scratch",
+  "model": "graphgps",
+  "config_id": "C4",
+  "seed": 20261118,
+  "stage": "seed",
+  "config_sha256": "8913886388bb11583f64b88c46da94af45be36c7036df175984699fba6db9dec",
+  "base_config_sha256": "bf67acace2658ee632ce2946528aab3b8e2a748f4ef1d863d9ce49ae4bff9c0f",
+  "seed_scope": "paired_seed_extension",
+  "mode": "formal",
+  "fixture": false,
+  "smoke": false,
+  "scheduling": "auto_any_visible_physical_gpu_0_7",
+  "queue_order": 2
+}
